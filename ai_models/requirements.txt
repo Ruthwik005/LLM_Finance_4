@@ -1,0 +1,15 @@
+# ai_models runtime + training dependencies.
+# CPU-only PyTorch (recommended on laptops / Colab CPU):
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+# On Apple Silicon / macOS the default PyPI wheel is already CPU/MPS capable.
+# For a CUDA GPU (Colab/Kaggle) the preinstalled torch is fine; skip the torch line.
+numpy>=1.26
+pandas>=2.2
+pyarrow>=15.0
+scikit-learn>=1.4
+lightgbm>=4.3
+torch>=2.2
+pyyaml>=6.0
+requests>=2.31
+scipy>=1.11
+# Optional (news scoring only): pip install transformers>=4.40 kaggle huggingface_hub

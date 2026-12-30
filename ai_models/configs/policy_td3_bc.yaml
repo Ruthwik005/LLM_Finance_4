@@ -1,0 +1,2 @@
+# E1 "IMM-lite": TD3 + behaviour cloning from the LTIIC expert
+policy: {algo: td3}

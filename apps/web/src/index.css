@@ -1,0 +1,71 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root, [data-theme='dark'] {
+  --bg: 7 9 13; --surface: 15 18 25; --surface2: 22 26 35; --line: 38 44 58;
+  --fg: 232 235 243; --muted: 150 159 177; --faint: 96 105 124;
+  --buy: 76 141 255; --sell: 255 98 88; --pos: 52 211 153; --neg: 255 122 112; --warn: 245 165 36;
+  --brand: 139 124 255; --brand2: 56 189 248; --accent: 245 165 36;
+  color-scheme: dark;
+}
+[data-theme='light'] {
+  --bg: 244 246 250; --surface: 255 255 255; --surface2: 240 243 248; --line: 221 226 236;
+  --fg: 16 20 31; --muted: 92 102 121; --faint: 140 148 165;
+  --buy: 37 99 235; --sell: 214 45 32; --pos: 14 128 92; --neg: 180 35 24; --warn: 181 99 8;
+  --brand: 98 80 235; --brand2: 2 132 199; --accent: 181 99 8;
+  color-scheme: light;
+}
+html, body, #root { height: 100%; }
+body {
+  margin: 0; background: rgb(var(--bg)); color: rgb(var(--fg));
+  font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 1.45;
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+body::before {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+  background:
+    radial-gradient(900px 500px at 12% -10%, rgb(var(--brand) / .14), transparent 60%),
+    radial-gradient(800px 460px at 100% 0%, rgb(var(--brand2) / .09), transparent 60%);
+}
+[data-admin] body::before, .admin-bg {
+  background:
+    radial-gradient(800px 420px at 0% -10%, rgb(var(--accent) / .10), transparent 60%),
+    linear-gradient(rgb(var(--line) / .35) 1px, transparent 1px) 0 0 / 100% 32px,
+    linear-gradient(90deg, rgb(var(--line) / .35) 1px, transparent 1px) 0 0 / 32px 100%;
+}
+#root { position: relative; z-index: 1; }
+.num { font-family: 'JetBrains Mono', ui-monospace, monospace; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+:focus-visible { outline: 2px solid rgb(var(--brand2)); outline-offset: 2px; border-radius: 6px; }
+::selection { background: rgb(var(--brand) / .35); }
+* { scrollbar-width: thin; scrollbar-color: rgb(var(--line)) transparent; }
+
+@layer components {
+  .card { @apply rounded-2xl border border-line/80 bg-surface/80 shadow-card backdrop-blur-xl; }
+  .card-pad { @apply card p-4 sm:p-5; }
+  .label { @apply text-2xs font-semibold uppercase tracking-[0.08em] text-muted; }
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 h-10 text-sm font-semibold transition active:scale-[.98] disabled:opacity-45 disabled:cursor-not-allowed select-none whitespace-nowrap; }
+  .btn-primary { @apply btn text-white bg-gradient-to-br from-brand to-brand2 shadow-[0_6px_24px_-8px_rgb(var(--brand)/.8)] hover:brightness-110; }
+  .btn-ghost { @apply btn bg-surface2/70 text-fg border border-line hover:bg-surface2 hover:border-muted/40; }
+  .btn-buy { @apply btn bg-buy text-white hover:brightness-110 shadow-[0_6px_22px_-8px_rgb(var(--buy)/.8)]; }
+  .btn-sell { @apply btn bg-sell text-white hover:brightness-110 shadow-[0_6px_22px_-8px_rgb(var(--sell)/.8)]; }
+  .btn-danger { @apply btn bg-neg/15 text-neg border border-neg/40 hover:bg-neg/25; }
+  .input { @apply w-full h-10 rounded-xl bg-surface2/80 border border-line px-3 text-sm text-fg placeholder:text-faint outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/30; }
+  .chip { @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-semibold border; }
+  .th { @apply label px-3 py-2 text-left font-semibold whitespace-nowrap; }
+  .td { @apply px-3 py-2.5 whitespace-nowrap; }
+}
+.skeleton {
+  background: linear-gradient(90deg, rgb(var(--surface2)) 25%, rgb(var(--line) / .7) 50%, rgb(var(--surface2)) 75%);
+  background-size: 200% 100%; animation: shimmer 1.6s linear infinite; border-radius: 8px;
+}
+.flash-up { animation: flashUp .5s ease-out; }
+.flash-down { animation: flashDown .5s ease-out; }
+@keyframes flashUp { from { background: rgb(var(--pos) / .35); color: rgb(var(--pos)); } to { background: transparent; } }
+@keyframes flashDown { from { background: rgb(var(--neg) / .35); color: rgb(var(--neg)); } to { background: transparent; } }
+.grad-text { background: linear-gradient(100deg, rgb(var(--brand)), rgb(var(--brand2))); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.safe-b { padding-bottom: env(safe-area-inset-bottom); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+.tv-lite a[href*='tradingview'] { opacity: .5; }

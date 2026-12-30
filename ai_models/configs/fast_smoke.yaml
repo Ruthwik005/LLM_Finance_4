@@ -1,0 +1,44 @@
+# Seconds-to-minutes SMOKE run on SYNTHETIC data. Produces a clearly labelled "smoke" model, never a real one.
+run_name: smoke
+data:
+  symbol: BTCUSDT
+  start: "2023-06-01"
+  end: "2023-06-12"
+  replay_dir: replay_synthetic
+  synthetic: true
+  synthetic_gen: {hours_per_day: 3, base_price: 27000.0, seed: 0}
+splits: {train_days: 6, val_days: 3, test_days: 1, gap_days: 1}
+signals:
+  n_estimators: 120
+  num_leaves: 31
+  early_stopping_rounds: 20
+  train_stride: 3
+  oof_folds: 3
+  embargo_steps: 1200
+  val_embargo_steps: 700
+encoder:
+  seq_len: 32
+  tcn_channels: 32
+  d_model: 32
+  tcn_layers: 3
+  epochs: 3
+  batch_size: 256
+  train_stride: 4
+  max_train_windows: 40000
+  max_val_windows: 15000
+  embargo_steps: 700
+news: {enabled: true, matched: false, backend: lexicon}
+env:
+  episode_steps: 400
+  warmup_steps: 1500
+policy:
+  steps: 3000
+  n_envs: 8
+  buffer_size: 50000
+  learning_starts: 600
+  batch_size: 128
+  eval_every: 1000
+  eval_episodes: 8
+  checkpoint_every: 1000
+  bc: {expert_steps: 1500}
+evaluate: {episodes: 8, seeds: 2, dealer_gate_seeds: 3}

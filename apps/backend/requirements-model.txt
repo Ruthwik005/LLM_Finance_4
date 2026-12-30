@@ -1,0 +1,8 @@
+# Optional: real model quoter (ai_models.serving). Without these the backend runs the rule quoter only.
+torch>=2.2
+lightgbm>=4.3
+scikit-learn>=1.4
+pyyaml>=6.0
+scipy>=1.11
+# macOS: if `import lightgbm` fails with "libomp", run (once, after pip install):
+#   sh ../../ai_models/scripts/fix_macos_libomp.sh .venv/bin/python     # or: brew install libomp

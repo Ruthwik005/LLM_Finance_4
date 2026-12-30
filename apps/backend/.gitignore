@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+dealer.db
+dealer.db-wal
+dealer.db-shm

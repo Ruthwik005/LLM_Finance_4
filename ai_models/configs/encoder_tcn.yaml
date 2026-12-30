@@ -1,0 +1,2 @@
+# E1: IMM-lite encoder, TCN without attention
+encoder: {kind: tcn}

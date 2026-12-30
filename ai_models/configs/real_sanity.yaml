@@ -1,0 +1,21 @@
+# REAL-data sanity pass (not a training recipe): 9 consecutive days of BNBUSDT (about 20 MB/day of archive), LightGBM signals only.
+# Download+convert:  see README "Real-data sanity pass". Replay lives in storage/realtest/replay (kept apart from everything else).
+run_name: real_sanity
+data:
+  symbol: BNBUSDT
+  instrument: BNB
+  tick_size: 0.01
+  start: "2023-06-01"
+  end: "2023-06-09"
+  replay_dir: realtest/replay
+  synthetic: false
+splits: {train_days: 4, val_days: 1, test_days: 2, gap_days: 1}
+signals:
+  n_estimators: 300
+  num_leaves: 31
+  max_depth: 6
+  early_stopping_rounds: 30
+  train_stride: 4
+  oof_folds: 3
+  embargo_steps: 1200
+  val_embargo_steps: 1200
