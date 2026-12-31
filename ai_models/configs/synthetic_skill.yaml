@@ -35,6 +35,7 @@ env:
   warmup_steps: 1500
   fee_bp: 0.2
 policy:
+  use_news: false           # news disabled in this config
   steps: 300000
   n_envs: 16
   buffer_size: 300000

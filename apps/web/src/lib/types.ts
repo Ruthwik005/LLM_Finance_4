@@ -30,7 +30,9 @@ export type Limits = Record<string, any>
 export interface AdminRisk { limits: Limits; usage: Record<string, any>; breaches: (string | { t_ms: number; limit: string; value: string; detail?: string })[]; meters: { data_age_ms: number; inference_ms: number; step_ms: number } }
 export type SigSet = { up: string; flat: string; down: string }
 export interface AdminLive { quote: Quote; raw_quote: Record<string, any>; adjustments: string[]; reference?: { best_bid?: string | null; best_ask?: string | null; mid?: string | null }; signals: Partial<Record<'10s' | '1m' | '2m' | '5m', SigSet>>; model: { mode: string | null; version: string | null; latency_ms: number | null; fallback_reason: string | null } }
-export interface ModelRow { id: string; name: string; kind: string; created: string; metrics: Record<string, number | string>; active: boolean; path: string }
+export type NewsScope = 'market_wide' | 'matched' | 'none'
+export interface NewsCfg { enabled: boolean; scope: NewsScope; source?: string; backend?: string }
+export interface ModelRow { news?: NewsCfg; id: string; name: string; kind: string; created: string; metrics: Record<string, number | string>; active: boolean; path: string }
 export interface LogRow { fill_id: string; t_ms: number; user: string; symbol: string; side: 'BUY' | 'SELL' | 'buy' | 'sell'; qty: string; price: string; spread_earned: string; pnl_1m: string | null; summary: string; flagged?: boolean }
 export interface LogSection { kind: 'FACT' | 'RULE' | 'MODEL'; title: string; lines: string[]; taken?: { side: 'bid' | 'ask'; level: number; qty: string } }
 export interface LogDetail { fill_id: string; headline: string; sections: LogSection[]; mark_outs: Record<string, string | null>; quote_version: number; model_version: string; balances: Record<string, string> }

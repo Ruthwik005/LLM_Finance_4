@@ -2,7 +2,10 @@
 
 state (floats): mid, spread_bp, imbalance, micro_minus_mid_bp, ret_10s_bp, ret_1m_bp, ret_5m_bp, vol_1m_bp, flow_imbalance_10s,
   inventory_norm in [-1,1], cash_norm (ignored: the policy trains with ample cash), has_news, news_score,
-  optional "window" (list of the last feature vectors) + "feature_names" (names for the window columns).
+  news_count_30m, news_mins_since_last, news_max_abs (RAW 5-d news vector, same formulas as train/score_news.py: decayed score (30 min
+  half-life, unbounded), headlines in last 30 min, minutes since last headline (cap 240), has_news, max |score| in last 30 min;
+  headlines visible from published+60 s), optional "news_on" (0 => feed zeros, like training with news off). States carrying
+  only the old two keys (news_score, has_news) still work (the other three are derived approximately). Optional "window" (list of the last feature vectors) + "feature_names" (names for the window columns).
 returns {"center_bp","half_spread_bp","bid_split","ask_split","signals":{"10s":{up,flat,down},...}, "bid_enabled","ask_enabled","warnings"}.
 Missing features are filled with the TRAIN mean (scaled 0). Without a `window` an internal rolling history of the last L calls is used
 (call reset() when the replay restarts). Deterministic: same call sequence -> same outputs. Bad numeric input is sanitised and
@@ -28,7 +31,7 @@ SCALAR_TO_FEATURE = {"spread_bp": "spread_bp", "imbalance": "imbalance", "micro_
 FEATURE_SCALE = {"vol_1m_bp": 1.0 / math.sqrt(120.0)}
 BOUNDS = {"spread_bp": (0, 500), "imbalance": (-1, 1), "micro_minus_mid_bp": (-100, 100), "ret_10s_bp": (-500, 500),
           "ret_1m_bp": (-1000, 1000), "ret_5m_bp": (-2000, 2000), "vol_1m_bp": (0, 500), "flow_imbalance_10s": (-1, 1),
-          "inventory_norm": (-1, 1), "news_score": (-1, 1)}
+          "inventory_norm": (-1, 1)}
 
 
 def _f(x, default=0.0):
@@ -132,11 +135,15 @@ class ModelQuoter:
             h = np.vstack([np.tile(h[0], (self.L - len(h), 1)), h])
         return h
 
-    def _news_vec(self, s: dict) -> np.ndarray:
-        if not self.use_news or self.news_scaler is None:
+    def _news_vec(self, s: dict, state: dict) -> np.ndarray:
+        if not self.use_news or self.news_scaler is None or _f(state.get("news_on", 1)) == 0.0:
             return np.zeros(5, np.float32)
-        sc, has = s["news_score"], s["has_news"]
-        raw = np.array([sc * has, has, 0.0 if has else 240.0, has, abs(sc) * has])
+        sc, has = _f(state.get("news_score")) or 0.0, s["has_news"]
+        cnt, mins, mx = (_f(state.get(k)) for k in ("news_count_30m", "news_mins_since_last", "news_max_abs"))
+        if cnt is None or mins is None or mx is None:        # legacy 2-key state
+            raw = np.array([sc * has, has, 0.0 if has else 240.0, has, abs(sc) * has])
+        else:
+            raw = np.array([sc, cnt, min(max(mins, 0.0), 240.0), has, abs(mx)])
         return ((raw - np.asarray(self.news_scaler["mean"])) / np.asarray(self.news_scaler["std"])).astype(np.float32)
 
     # ------------------------------------------------------------------ main API
@@ -169,7 +176,7 @@ class ModelQuoter:
             obs[0, :E] = emb[0].numpy()
             if self.use_signals and sig is not None:
                 obs[0, E:E + 12] = sig
-            obs[0, E + 12:E + 17] = self._news_vec(s)
+            obs[0, E + 12:E + 17] = self._news_vec(s, state)
             k = E + 17
             obs[0, k], obs[0, k + 1] = z, 1.0
             obs[0, k + 2:k + 6] = self._priv

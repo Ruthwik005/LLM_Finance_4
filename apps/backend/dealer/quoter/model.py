@@ -23,6 +23,24 @@ def _ensure_path() -> None:
         sys.path.append(p)
 
 
+def norm_news(mc: dict) -> dict:
+    """News block of a model card; older cards (no 'news') are treated as scope none / disabled."""
+    n = mc.get("news") if isinstance(mc.get("news"), dict) else {}
+    scope = n.get("scope") if n.get("scope") in ("market_wide", "matched", "none") else "none"
+    enabled = bool(n.get("enabled")) and scope != "none"
+    return {"enabled": enabled, "scope": scope if enabled else "none", "source": str(n.get("source") or ""),
+            "backend": str(n.get("backend") or "")}
+
+
+def card_news(model_id: str | None) -> dict:
+    if model_id:
+        try:
+            return norm_news(json.loads((settings.models_dir / model_id / "model_card.json").read_text()))
+        except Exception:  # noqa: BLE001
+            pass
+    return norm_news({})
+
+
 def scan_models() -> list[dict]:
     out = []
     root = settings.models_dir
@@ -34,7 +52,7 @@ def scan_models() -> list[dict]:
                 continue
             out.append({"id": card.parent.name, "name": mc.get("name", card.parent.name), "kind": mc.get("kind", "model"),
                         "created": mc.get("created"), "metrics": mc.get("metrics", {}),
-                        "path": str(card.parent), "version": mc.get("version", "")})
+                        "path": str(card.parent), "version": mc.get("version", ""), "news": norm_news(mc)})
     return out
 
 

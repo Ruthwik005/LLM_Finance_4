@@ -17,7 +17,7 @@ the dealer-mode go/no-go gate, an exporter that makes the app's **Model Centre**
                           │                                │                                   │
                           ▼                                ▼                                   ▼
         train_signals (LightGBM x4, OOF + calibration)  train_encoder (TCN | TCN+MHA | Transformer)   score_news (FinBERT once, +60 s delay)
-                          │  12 probs                      │ 64-d embedding                      │ 5-d news (off by default)
+                          │  12 probs                      │ 64-d embedding                      │ 5-d news (market-wide)
                           └──────────────┬─────────────────┴──────────────┬──────────────────────┘
                                          ▼  89-d observation (+ private state)
                        train_policy  --mode scratch | finetune | pretrained     (SAC+BC or TD3+BC, LTIIC expert, vectorised env)
@@ -52,7 +52,7 @@ python -m ai_models.data.audit --config btc_l1_default.yaml     # replay audit (
 make train-all                                           # run_pipeline --config btc_l1_default.yaml --skip data --name quoteo-btc-v1
 ```
 Splits (config `splits`): 35 train / gap 1 / 10 val / gap 1 / 13 test days. Feed the backend demo store directly with `convert_binance --out artifacts/replay`.
-See `DATASETS.md` for URLs, sizes, licences and which facts are VERIFIED. News (optional, off by default): `python -m ai_models.data.download_news ...`, then `score_news`.
+See `DATASETS.md` for URLs, sizes, licences and which facts are VERIFIED. News is REQUIRED (market-wide stock sentiment, not crypto-matched): `huggingface-cli login`, then `make -C ai_models news` (download + prepare + verify), then the pipeline's `news` step runs `score_news` (FinBERT). `verify` must pass for 2023-06/07 (not yet confirmed by anyone).
 
 ### Expected runtimes (measured on a 10-core Apple laptop, CPU only)
 | stage | measured |
@@ -124,7 +124,7 @@ serving/     quoter.py (ModelQuoter) selfcheck.py        export/ export_to_app.p
 * Features at row t use only rows <= t (the audit recomputes on a truncated series and compares). Labels at H = 20/120/240/600 steps are invalid if `[t, t+H]` crosses a gap, a segment or the split end; classes use a TRAIN quantile of |return| (about 1/3 flat). Scaler fitted on train rows only (hash stored, re-checked by the audit).
 * Date splits with 1 gap day. LightGBM: early stopping on one validation block, calibration (temperature scaling) on a different block, report on a third; **out-of-fold** train signals (K contiguous blocks, embargo >= 1 day on real configs) so the RL agent never sees in-sample confidence; a confidence-gap check is reported.
 * Encoder trains on the first 60% of train rows; the policy trains on the last 40% (+ embargo). A linear probe on the same 25 features is the stop rule.
-* News: scored once and cached by `news_id`; visible only from `published + 60 s`; standardised on train only; unmatched news is a placebo.
+* News: market-wide (all tickers pooled), scored once and cached by `news_id`; visible only from `published + 60 s`; standardised on train only; not matched to the crypto. Ladder E2 uses it, E2p is the placebo (scores shuffled), E5 uses it. `model_card.json` has `news: {enabled, scope: market_wide|matched|none, source, backend: finbert|lexicon}` plus the old `data.news_matched`.
 * Env: reward = delta mark-to-market (cash + inventory revaluation) - fees - inventory penalty - quote-churn; actions in bp of mid; 500 ms latency by default; fills only against the NEXT bucket's trades; two fill modes (snapshot_approx optimistic, conservative = strictly through the price, half the volume) are always both reported.
 * Efficiency: cumulative-sum rolling features, memory-mapped `.npy` arrays, vectorised env over `n_envs` episodes (no Python loop over envs), torch threads and LightGBM `n_jobs` set from `threads`, gradient clipping, early stopping.
 
@@ -171,7 +171,7 @@ Honest reading: a real, stable (both test days) short-horizon directional signal
 ## 10. Known gaps (honest)
 * Real-data policy training and the real FinBERT backend were **not run**. On synthetic data the learned policy does not beat the tuned LTIIC on mean P&L (it halves drawdown); it beats the signal-free rules.
 * SAC+BC was run for 300k steps on synthetic data (stable, deterministic for a fixed seed); TD3+BC was only run for 2000 steps (works, untuned). Labels use fixed train thresholds, so a volatility regime change shifts class balance (no vol-normalised labels yet). The IMM-style spatial attention is replaced by feature-axis MHA as specified; E1 is "IMM-lite", not an IMM replica.
-* Avellaneda-Stoikov and the plan's HEURISTIC baseline, the 5-seed protocol, optimiser sweeps (Optuna), the L1-vs-L5 sensitivity run, the news placebo-shuffle test and the paper tables T1-T7 are not automated. `run_ladder` prints the E0/learned comparison, paired-bootstrap vs LTIIC over episodes (not over days).
+* Avellaneda-Stoikov and the plan's HEURISTIC baseline, the 5-seed protocol, optimiser sweeps (Optuna), the L1-vs-L5 sensitivity run, the multi-seed news placebo test (a single E2p run exists) and the paper tables T1-T7 are not automated. `run_ladder` prints the E0/learned comparison, paired-bootstrap vs LTIIC over episodes (not over days).
 * Fills: `snapshot_approx` credits the whole bucket volume once a print reaches our price and ignores queue position (optimistic); `conservative` needs a print strictly through the price and half the volume (use it as the realistic floor). The earlier all-losing smoke result was caused by (i) the old generator having no structure, (ii) SAC alpha = 1 and unscaled rewards, (iii) an untuned teacher: all fixed.
 * Serving feeds the policy the live private state only for inventory, the last quote fractions and the last actions. The GATE uses an uninformed synthetic user flow, the informed (circular) flow is informational; passing the gate is necessary, not sufficient.
 * `env.reward_mode: markout` (fills revalued 20 steps later, lower variance) exists but measured WORSE for the LTIIC teacher: the rule earns its P&L from inventory carried along the signal, not from spread capture, so a markout reward misprices it. Default stays `mtm`.

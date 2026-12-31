@@ -87,11 +87,17 @@ def main() -> None:
     synthetic = bool(feats["synthetic"])
     kind = "smoke" if (synthetic and a.kind != "smoke") else a.kind
     version = f"{kind}-{stable_hash([a.name, metrics, files])[:8]}"
+    nc = cfg["news"]
+    news_on = bool(nc["enabled"]) and bool(use_news)
+    news_info = {"enabled": news_on, "scope": (nc.get("scope", "market_wide") if news_on else "none"),
+                 "source": (("synthetic" if synthetic else nc.get("source", "")) if news_on else ""),
+                 "backend": (nc["backend"] if news_on else "none")}
     card = {"name": a.name, "kind": "rule-signals" if a.rule_only else "policy", "version": version,
             "created": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "data": {"symbol": feats["symbol"], "synthetic": synthetic, "train_days": feats["splits"]["train"], "val_days": feats["splits"]["val"],
                      "test_days": feats["splits"]["test"], "feature_hash": feats["feature_hash"], "scaler_hash": feats["scaler_hash"],
                      "news_matched": bool(cfg["news"]["matched"]) and use_news},
+            "news": news_info,
             "metrics": metrics, "feature_names": FEATURE_NAMES, "files": files, "tags": ["smoke", "synthetic"] if synthetic else [],
             "algo": algo, "encoder_kind": cfg["encoder"]["kind"] if not a.rule_only else None, "mode": pol_meta.get("mode"),
             "disclaimer": ("SMOKE MODEL trained on SYNTHETIC data to exercise the pipeline. It has no market value and must not be used as evidence."

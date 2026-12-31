@@ -99,7 +99,7 @@ def main() -> None:
         pdir, _, enc = rest.partition(":")
         enc = enc or "encoder"
         actor, ck = load_actor(run_dir(cfg, pdir, create=False) / "policy.pt")
-        pd_ = EnvData(cfg, a.split, enc)
+        pd_ = EnvData(cfg, a.split, enc, news_placebo=bool(ck["meta"].get("news_placebo")))
         st = pick_starts(pd_, cfg["evaluate"]["episodes"])
         for fill in FILLS:
             env = VecMMEnv(pd_, cfg["env"], cfg["data"]["tick_size"], len(st), 0, ck["meta"]["use_signals"], ck["meta"]["use_news"], fill_mode=fill, auto_reset=False)

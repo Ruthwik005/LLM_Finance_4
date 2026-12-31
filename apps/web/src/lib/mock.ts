@@ -20,7 +20,7 @@ const FEE = 0.0005
 
 interface M { mid: number; open: number; hi: number; lo: number; vol: number; ltp: number; seq: number; quote: Quote; candles: Candle[]; trades: { t_ms: number; price: string; qty: string; side: 'buy' | 'sell' }[]; drift: number }
 const S = {
-  speed: 5, status: 'running' as 'running' | 'paused' | 'halted', disp: DAY0 + 300 * 60000, kill: false, quoter: 'model' as 'model' | 'rule', news: true,
+  speed: 5, status: 'running' as 'running' | 'paused' | 'halted', disp: DAY0 + 300 * 60000, kill: false, quoter: 'model' as 'model' | 'rule', news: true, model: 'sac-v7',
   mk: {} as Record<string, M>,
   user: null as null | { id: string; email: string; display_name: string; role: 'trader' | 'admin'; created_at_ms: number },
   cash: START_FUNDS, reserved: 0, hold: {} as Record<string, { qty: number; cost: number }>,
@@ -196,6 +196,9 @@ function applyHouse(sym: string, userSide: 'BUY' | 'SELL', qty: number, price: n
   const sp = (userSide === 'BUY' ? price - mid : mid - price) * qty
   S.pnl.spread += sp * (sym === 'BTC' ? 1 : sym === 'ETH' ? 1 : 1); S.pnl.fees += price * qty * FEE * 0.4
 }
+const NEWS_CFG: Record<string, { enabled: boolean; scope: string; source: string; backend: string }> = { 'sac-v7': { enabled: true, scope: 'market_wide', source: 'financial-news-multisource (yahoo_finance_felixdrinkall)', backend: 'finbert' }, 'sac-v6': { enabled: false, scope: 'none', source: '', backend: '' }, 'rule-foic-v1': { enabled: false, scope: 'none', source: '', backend: '' } }
+const curNews = () => (S.quoter === 'model' ? NEWS_CFG[S.model] : NEWS_CFG['rule-foic-v1']) ?? NEWS_CFG['rule-foic-v1']
+const newsStatus = () => ({ enabled: curNews().enabled, scope: curNews().scope, on: curNews().enabled && S.news })
 const clock = () => ({ display_ts_ms: S.disp, session_label: 'Day 1 · Session 1', status: (S.kill ? 'halted' : S.status) as any, speed: S.speed, market_open: true })
 
 function requireUser() { if (!S.user) throw new MockErr('UNAUTHENTICATED', 'Not signed in', 401); return S.user }
@@ -313,7 +316,7 @@ function adminOverview() {
   const inv = INSTR.map((i) => { const h = S.house[i.symbol]; const scale = i.symbol === 'BTC' ? 1 : i.symbol === 'ETH' ? 10 : 150; return { symbol: i.symbol, qty: f2(h.qty, 2), avg_cost: f2(h.cost, i.price_dp), mark: S.mk[i.symbol].quote.mid, value: f2(h.qty * S.mk[i.symbol].mid), limit_min: f2(parseFloat(S.limits.min_inventory) * scale, 2), limit_max: f2(parseFloat(S.limits.max_inventory) * scale, 2), unrealised: f2(h.qty * (S.mk[i.symbol].mid - h.cost)), utilisation_pct: f2((h.qty / (parseFloat(S.limits.max_inventory) * scale)) * 100, 1) } })
   const eq = 412000 + inv.reduce((a, i) => a + parseFloat(i.value), 0)
   return { net_profit: f2(net), spread_earned: f2(S.pnl.spread), inventory_effect: f2(S.pnl.invfx), fees: f2(S.pnl.fees), restock_cost: f2(S.pnl.restock), unexplained: '0.00', equity: f2(eq), cash: '412000.00', inventory: inv, fills_today: S.logs.length, volume_today: f2(S.logs.reduce((a, l) => a + parseFloat(l.qty) * parseFloat(l.price), 0)),
-    status: { quoter_mode: S.quoter, model_version: S.quoter === 'model' ? 'sac-v7' : 'rule-foic-v1', kill_switch: S.kill, replay_status: S.kill ? 'halted' : S.status, data_age_ms: Math.round(rnd(80, 380)), fallback_count: 2 },
+    status: { quoter_mode: S.quoter, model_version: S.quoter === 'model' ? 'sac-v7' : 'rule-foic-v1', kill_switch: S.kill, replay_status: S.kill ? 'halted' : S.status, data_age_ms: Math.round(rnd(80, 380)), fallback_count: 2, news: newsStatus() },
     alerts: S.alerts.filter((a) => !a.acked), series: { t: S.series.t, net_profit: S.series.net.map((x) => f2(x)), inventory: S.series.inv.map((x) => f2(x)) } }
 }
 
@@ -399,9 +402,9 @@ export async function mockHandle(method: string, path: string, body: any, header
     if (p === '/admin/resume' && method === 'POST') { S.kill = false; S.status = 'running'; audit('resume', 'Trading resumed'); return {} }
     if (p === '/admin/restock' || p === '/admin/destock') { const sym = body.symbol; const qty = parseFloat(body.qty); const d = p.endsWith('/restock') ? 1 : -1; S.house[sym].qty += d * qty; S.pnl.restock += 3.2; S.restocks.unshift({ t_ms: Date.now(), kind: d > 0 ? 'restock' : 'destock', qty: f2(qty), price: S.mk[sym].quote.mid, fee: '0.80', cost: '3.20' }); audit(p.slice(7), `${sym} ${qty}`); return {} }
     if (p === '/admin/replay' && method === 'POST') { if (body.action === 'pause') S.status = 'paused'; if (body.action === 'play') S.status = 'running'; if (body.action === 'speed') S.speed = body.speed; if (body.action === 'restart') { S.disp = DAY0 + 300 * 60000; S.status = 'running' } audit('replay.' + body.action, JSON.stringify(body)); return clock() }
-    if (p === '/admin/news/toggle') { S.news = !!body.on; audit('news.toggle', String(body.on)); return {} }
-    if (p === '/admin/models') return [{ id: 'sac-v7', name: 'SAC dealer v7', kind: 'sac', created: '2024-03-10', metrics: { epnl: '+4.21', sharpe: 1.38, map: '0.41' }, active: S.quoter === 'model', path: 'artifacts/models/sac-v7' }, { id: 'sac-v6', name: 'SAC dealer v6', kind: 'sac', created: '2024-03-02', metrics: { epnl: '+3.67', sharpe: 1.12, map: '0.47' }, active: false, path: 'artifacts/models/sac-v6' }, { id: 'rule-foic-v1', name: 'Rule quoter FOIC', kind: 'rule', created: '2024-02-14', metrics: { epnl: '+2.10', sharpe: 0.88, map: '0.35' }, active: S.quoter === 'rule', path: 'built-in' }]
-    if ((r = m(/^\/admin\/models\/([\w-]+)\/activate$/))) { S.quoter = r[1].startsWith('rule') ? 'rule' : 'model'; audit('model.activate', `Activated ${r[1]}`); return {} }
+    if (p === '/admin/news/toggle') { if (!curNews().enabled) throw new MockErr('VALIDATION_ERROR', 'The active model does not use a news input, so the news switch has no effect.', 422); S.news = !!body.on; audit('news.toggle', String(body.on)); return {} }
+    if (p === '/admin/models') return [{ id: 'sac-v7', name: 'SAC dealer v7', kind: 'sac', created: '2024-03-10', metrics: { epnl: '+4.21', sharpe: 1.38, map: '0.41' }, active: S.quoter === 'model' && S.model === 'sac-v7', path: 'artifacts/models/sac-v7', news: NEWS_CFG['sac-v7'] }, { id: 'sac-v6', name: 'SAC dealer v6', kind: 'sac', created: '2024-03-02', metrics: { epnl: '+3.67', sharpe: 1.12, map: '0.47' }, active: S.quoter === 'model' && S.model === 'sac-v6', path: 'artifacts/models/sac-v6', news: NEWS_CFG['sac-v6'] }, { id: 'rule-foic-v1', name: 'Rule quoter FOIC', kind: 'rule', created: '2024-02-14', metrics: { epnl: '+2.10', sharpe: 0.88, map: '0.35' }, active: S.quoter === 'rule', path: 'built-in', news: NEWS_CFG['rule-foic-v1'] }]
+    if ((r = m(/^\/admin\/models\/([\w-]+)\/activate$/))) { S.quoter = r[1].startsWith('rule') ? 'rule' : 'model'; if (S.quoter === 'model') S.model = r[1]; audit('model.activate', `Activated ${r[1]}`); return {} }
     if (p === '/admin/logs') { let a = S.logs.slice(); if (q.side) a = a.filter((l) => l.side.toLowerCase() === q.side.toLowerCase()); if (q.flagged === 'true') a = a.filter((l) => l.flagged); if (q.min_pnl) a = a.filter((l) => parseFloat(l.spread_earned) >= parseFloat(q.min_pnl)); const pg = page(a, q); return { items: pg.items.map(({ detail, ...row }) => row), next_cursor: pg.next_cursor } }
     if ((r = m(/^\/admin\/logs\/([\w-]+)\/flag$/))) { const l = S.logs.find((x) => x.fill_id === r![1]); if (l) l.flagged = true; audit('log.flag', `${r[1]}: ${body.note}`); return {} }
     if ((r = m(/^\/admin\/logs\/([\w-]+)$/))) { const l = S.logs.find((x) => x.fill_id === r![1]); if (!l) throw new MockErr('NOT_FOUND', 'Log not found', 404); return l.detail }

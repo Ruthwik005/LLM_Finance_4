@@ -64,7 +64,7 @@ def _status(eng) -> dict:
             "replay_status": eng.clock_dict()["status"], "speed": eng.es["speed"],
             "data_age_ms": int(eng.meters["data_age_ms"]), "fallback_count": eng.fallback_count,
             "data_source": "synthetic" if eng.store.synthetic else "historical", "run_id": eng.es["run_id"],
-            "session_label": eng.session_label(), "news_on": eng.es["news_on"], "ledger_ok": eng.ledger_status.get("ok", True),
+            "session_label": eng.session_label(), "news_on": eng.es["news_on"], "news": eng.news_status(), "ledger_ok": eng.ledger_status.get("ok", True),
             "historical_date": eng.sess.label, "active_model": eng.es["active_model"]}
 
 
@@ -230,7 +230,8 @@ async def quotes_live(request: Request, symbol: str = "BTC", ctx: Ctx = Depends(
             "signals": sig,
             "model": {"mode": (dec.get("model") or {}).get("mode"), "version": (dec.get("model") or {}).get("version"),
                       "latency_ms": (dec.get("model") or {}).get("latency_ms"),
-                      "fallback_reason": (dec.get("model") or {}).get("fallback_reason")}}
+                      "fallback_reason": (dec.get("model") or {}).get("fallback_reason"),
+                      "news": (dec.get("model") or {}).get("news")}}
 
 
 @router.post("/quoter")
@@ -288,10 +289,11 @@ async def news_toggle(body: NewsToggleIn, request: Request, ctx: Ctx = Depends(a
 async def models(request: Request, ctx: Ctx = Depends(admin)):
     eng = get_engine(request)
     out = [{"id": "rule", "name": "Rule quoter (LTIIC)", "kind": "rule", "created": None,
-            "metrics": {}, "active": eng.es["active_model"] is None, "path": "dealer.quoter.rule"}]
+            "metrics": {}, "active": eng.es["active_model"] is None, "path": "dealer.quoter.rule",
+            "news": {"enabled": False, "scope": "none", "source": "", "backend": ""}}]
     for m in scan_models():
         out.append({"id": m["id"], "name": m["name"], "kind": m["kind"], "created": m["created"], "metrics": m["metrics"],
-                    "active": eng.es["active_model"] == m["id"], "path": m["path"]})
+                    "active": eng.es["active_model"] == m["id"], "path": m["path"], "news": m["news"]})
     return out
 
 

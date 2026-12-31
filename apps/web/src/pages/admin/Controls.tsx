@@ -8,7 +8,7 @@ import { get, post } from '../../lib/api'
 import { fmt, money, tone, fmtDT, fmtTime, num, ago } from '../../lib/format'
 import { Chip, Segmented, Skel, Switch, Empty, Modal } from '../../components/ui'
 import { toast, useAuth } from '../../lib/store'
-import type { AdminLive, AdminRisk, Limits, ModelRow, AdminUser, AuditRow, Alert, NewsItem, Clock, Level } from '../../lib/types'
+import type { NewsCfg, AdminLive, AdminRisk, Limits, ModelRow, AdminUser, AuditRow, Alert, NewsItem, Clock, Level } from '../../lib/types'
 
 const SYMS = ['BTC', 'ETH', 'SOL']
 function Levels({ bids, asks, raw, dp = 2 }: { bids: Level[]; asks: Level[]; raw?: { bids: Level[]; asks: Level[] }; dp?: number }) {
@@ -91,6 +91,11 @@ export function Alerts() {
   )
 }
 
+const SCOPE_LABEL: Record<string, string> = { market_wide: 'Market-wide sentiment (stock headlines)', matched: 'Asset-matched', none: 'No news' }
+function ScopeBadge({ n }: { n?: NewsCfg }) {
+  const sc = n?.enabled ? n.scope : 'none'
+  return <Chip tone={sc === 'none' ? 'muted' : sc === 'matched' ? 'pos' : 'warn'} title={sc === 'market_wide' ? 'General stock-market headline sentiment; not specific to any one asset' : undefined}>{SCOPE_LABEL[sc]}</Chip>
+}
 export function Models() {
   const q = useAdminQ<ModelRow[]>('models', '/admin/models', 8000); const act = useAdminPost(); const [m, setM] = useState<ModelRow | null>(null)
   return (
@@ -100,18 +105,22 @@ export function Models() {
         <div key={r.id} className={clsx('card p-5', r.active && 'border-accent/60 shadow-[0_0_0_1px_rgb(var(--accent)/.3),0_12px_40px_-16px_rgb(var(--accent)/.5)]')}>
           <div className="mb-3 flex items-start justify-between"><div><p className="flex items-center gap-2 font-bold"><Cpu size={16} className="text-accent" />{r.name}</p><p className="num mt-0.5 text-xs text-muted">{r.id} · {r.kind} · {r.created}</p></div>{r.active && <Chip tone="warn">ACTIVE</Chip>}</div>
           <dl className="grid grid-cols-3 gap-2">{Object.entries(r.metrics).filter(([, v]) => ['number', 'boolean', 'string'].includes(typeof v)).slice(0, 3).map(([k, v]) => <div key={k} className="min-w-0 rounded-lg bg-surface2/60 p-2"><dt className="label truncate !text-[9px]" title={k}>{k.replace(/_/g, ' ')}</dt><dd className="num mt-0.5 truncate text-sm font-semibold">{typeof v === 'number' ? fmt(v, 3) : typeof v === 'boolean' ? (v ? 'yes' : 'no') : v}</dd></div>)}{!Object.values(r.metrics).some((v) => typeof v !== 'object') && <p className="col-span-3 text-xs text-muted">{r.kind === 'rule' ? 'Deterministic rule quoter, no training metrics.' : 'See model card for metrics.'}</p>}</dl>
-          <p className="mt-3 truncate num text-[11px] text-faint" title={r.path}>{r.path}</p>
+          <p className="mt-3 flex items-center gap-2 text-xs"><span className="text-muted">News input</span><ScopeBadge n={r.news} /></p>
+          <p className="mt-2 truncate num text-[11px] text-faint" title={r.path}>{r.path}</p>
           <button className="btn-ghost mt-3 h-9 w-full" disabled={r.active} onClick={() => setM(r)}>{r.active ? 'Active' : 'Activate'}</button></div>))}</div>
       <ConfirmDialog open={!!m} onClose={() => setM(null)} tier={2} title={`Activate ${m?.name}`} confirmLabel="Activate" body="The previous model stays on disk and can be restored the same way." busy={act.isPending} onConfirm={() => { act.mutate({ path: `/admin/models/${m!.id}/activate`, ok: 'Model activated' }); setM(null) }} />
     </div>
   )
 }
 export function NewsMonitor() {
-  const [on, setOn] = useState(true); const act = useAdminPost(); const n = useQuery({ queryKey: ['admin', 'news'], queryFn: () => get<NewsItem[]>('/news/BTC?limit=12'), refetchInterval: 15000 })
+  const act = useAdminPost(); const n = useQuery({ queryKey: ['admin', 'news'], queryFn: () => get<NewsItem[]>('/news/BTC?limit=12'), refetchInterval: 15000 })
+  const ov = useQuery({ queryKey: ['admin', 'overview', 'news'], queryFn: () => get<{ status: { news?: { enabled: boolean; scope: string; on: boolean } } }>('/admin/overview'), refetchInterval: 5000 })
+  const st = ov.data?.status.news; const enabled = !!st?.enabled; const on = !!st?.on; const sc = enabled ? st!.scope : 'none'
   return (
-    <div><AdminHead title="News monitor" sub="Headlines are illustrative placeholders and are not matched to instruments." right={<div className="flex items-center gap-3 text-sm"><span className="text-muted">News feature</span><Switch label="Toggle news feature" checked={on} onChange={(b) => { setOn(b); act.mutate({ path: '/admin/news/toggle', body: { on: b }, ok: `News ${b ? 'on' : 'off'}` }) }} /></div>} />
-      <div className="mb-4 rounded-xl border border-warn/40 bg-warn/10 p-3 text-sm text-warn">Unmatched news warning: headlines are general market news and are not tied to a specific instrument.</div>
-      <div className="card overflow-hidden">{!n.data ? <Skel className="m-4 h-32" /> : <table className="w-full text-sm"><thead><tr><th className="th">Replay time</th><th className="th">Headline</th><th className="th">Source</th><th className="th">Label</th><th className="th text-right">Score</th></tr></thead><tbody>{n.data.map((x) => <tr key={x.id} className="border-t border-line/50"><td className="td num text-muted">{fmtTime(x.published_ms)}</td><td className="td max-w-[480px] truncate">{x.headline}</td><td className="td text-xs text-muted">{x.source}</td><td className="td"><Chip tone={x.sentiment.label === 'positive' ? 'pos' : x.sentiment.label === 'negative' ? 'neg' : 'muted'}>{x.sentiment.label}</Chip></td><td className="td num text-right">{x.sentiment.score}</td></tr>)}</tbody></table>}</div></div>
+    <div><AdminHead title="News monitor" sub="Headlines shown here are illustrative and are general market news, not matched to instruments." right={<div className="flex items-center gap-3 text-sm"><ScopeBadge n={st && { enabled: st.enabled, scope: st.scope as NewsCfg['scope'] }} /><span className="text-muted">News input</span><Switch label="Toggle news input" checked={on} disabled={!enabled} onChange={(v) => act.mutate({ path: '/admin/news/toggle', body: { on: v }, ok: `News ${v ? 'on' : 'off'}` })} /></div>} />
+      {ov.data && !enabled && <p className="mb-3 text-sm text-muted" role="status">Switch disabled: the active model has no news input (its model card has news off), so toggling would change nothing. Activate a news-enabled model in Model centre.</p>}
+      <div className="mb-4 rounded-xl border border-warn/40 bg-warn/10 p-3 text-sm text-warn">{sc === 'market_wide' ? 'Market-wide sentiment: the model receives a sentiment score from general stock-market headlines. It is not specific to any asset, and no quote is claimed to be a reaction to a single headline.' : sc === 'matched' ? 'Asset-matched: headlines are matched to the instrument they relate to. No quote is claimed to be a reaction to a single headline.' : 'No news: the active quoter does not use news. The headlines below are for display only.'}</div>
+      <div className="card overflow-hidden">{!n.data ? <Skel className="m-4 h-32" /> : <table className="w-full text-sm"><thead><tr><th className="th">Replay time</th><th className="th">Headline</th><th className="th">Source</th><th className="th">Label</th><th className="th text-right">Score</th></tr></thead><tbody>{n.data.map((x) => <tr key={x.id} className="border-t border-line/50"><td className="td num text-muted">{fmtTime(x.published_ms)}</td><td className="td max-w-[480px] truncate">{x.headline}</td><td className="td text-xs text-muted">{x.source} <Chip tone="muted" title="General market news, not specific to an instrument">illustrative</Chip></td><td className="td"><Chip tone={x.sentiment.label === 'positive' ? 'pos' : x.sentiment.label === 'negative' ? 'neg' : 'muted'}>{x.sentiment.label}</Chip></td><td className="td num text-right">{x.sentiment.score}</td></tr>)}</tbody></table>}</div></div>
   )
 }
 

@@ -12,4 +12,6 @@ torch>=2.2
 pyyaml>=6.0
 requests>=2.31
 scipy>=1.11
-# Optional (news scoring only): pip install transformers>=4.40 kaggle huggingface_hub
+# News branch (REQUIRED for the default config; the smoke config uses the lexicon stub and needs neither):
+transformers>=4.40
+huggingface_hub>=0.23

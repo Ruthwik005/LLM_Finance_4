@@ -91,7 +91,7 @@ export default function Stock() {
           </section>
           <section className="card overflow-hidden" aria-label="Headlines">
             <div className="flex items-center justify-between border-b border-line/60 px-4 py-3"><h2 className="flex items-center gap-2 font-bold"><Newspaper size={16} className="text-brand2" />Headlines</h2><button onClick={() => setWhy(true)} className="flex items-center gap-1 text-xs text-muted hover:text-fg"><HelpCircle size={13} />Why am I seeing this?</button></div>
-            <p className="px-4 pt-3 text-[11px] font-semibold uppercase tracking-wider text-warn">Illustrative headlines · not specific to this instrument</p>
+            <p className="px-4 pt-3 text-[11px] font-semibold uppercase tracking-wider text-warn" title="General market news headlines, not news about this specific instrument">Illustrative headlines · not specific to this instrument</p>
             {news.isLoading ? <div className="space-y-3 p-4">{[0, 1, 2].map((k) => <Skel key={k} className="h-10" />)}</div> : news.error ? <ErrorState error={news.error} retry={() => news.refetch()} /> : !news.data?.length ? <Empty title="No headlines yet" body="Headlines appear as the replay clock reaches them." /> : (
               <ul className="divide-y divide-line/50 px-4 pb-2">{news.data.slice(0, 5).map((n) => (
                 <li key={n.id} className="py-3"><p className="text-sm font-medium leading-snug">{n.headline}</p>

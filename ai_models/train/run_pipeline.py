@@ -4,6 +4,7 @@
     python -m ai_models.train.run_pipeline --config btc_l1_default.yaml --skip data --name quoteo-btc-v1   # real data prepared before
     python -m ai_models.train.run_pipeline --config fast_smoke.yaml --ladder E1,E3,E4 --only ladder      # experiment ladder
 Policy stage runs scratch -> finetune (from the scratch checkpoint) -> pretrained (loads the scratch checkpoint as if downloaded).
+News is part of the main model (market-wide sentiment, FinBERT); the ladder also runs E2p (news scores shuffled = placebo).
 Use --only/--skip with step names: data features audit signals news encoder policy evaluate gate export ladder
 """
 from __future__ import annotations
@@ -79,6 +80,9 @@ def main() -> None:
             print("real data: run download_binance + convert_binance first (see ai_models/README.md); checking presence only")
             if not any((storage_path(d["replay_dir"]) / d["symbol"]).glob("*.parquet")):
                 raise SystemExit("no replay parquet found. python -m ai_models.data.download_binance ... && python -m ai_models.data.convert_binance ...")
+            if cfg["news"]["enabled"] and not storage_path(cfg["news"]["path"]).exists():
+                raise SystemExit(f"news.enabled=true but {storage_path(cfg['news']['path'])} is missing. Run (see DATASETS.md): download_news hf --subset "
+                                 "yahoo_finance_felixdrinkall, prepare-hf, verify; or pass --set news.enabled=false --set policy.use_news=false")
     if "features" in steps:
         run("ai_models.features.build_features")
     if "audit" in steps:
@@ -86,7 +90,7 @@ def main() -> None:
     if "signals" in steps:
         run("ai_models.train.train_signals")
     if "news" in steps and cfg["news"]["enabled"]:
-        run("ai_models.train.score_news", *(["--news", str(STORAGE / "news/synthetic_news.parquet")] if d["synthetic"] else []))
+        run("ai_models.train.score_news")           # news path comes from config news.path (synthetic parquet in smoke configs)
     if "encoder" in steps:
         run("ai_models.train.train_encoder")
     if "policy" in steps:

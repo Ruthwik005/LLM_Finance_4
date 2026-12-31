@@ -412,19 +412,35 @@ class Engine:
         return {"kind": "destock", "symbol": sym, "qty": qty, "price": bid, "cost": proceeds}
 
     # ------------------------------------------------------------------ quoting
-    def _news_for(self, sym: str):
-        if not self.es["news_on"]:
-            return 0, 0.0
-        i = self.es["idx"]
-        best = None
-        for n in self.store.news_items(self.sess, sym, self.es["session_no"]):
-            if n["idx"] <= i:
-                best = n
-            else:
-                break
-        if best and i - best["idx"] <= 600:
-            return 1, best["score"]
-        return 0, 0.0
+    def news_cfg(self) -> dict:
+        """News block of the ACTIVE model card (scope none / disabled for the rule quoter or older cards)."""
+        from ..quoter.model import card_news
+        if self.es["quoter_mode"] == "model" and self.es["active_model"]:
+            return card_news(self.es["active_model"])
+        return card_news(None)
+
+    def news_status(self) -> dict:
+        c = self.news_cfg()
+        return {"enabled": c["enabled"], "scope": c["scope"], "on": bool(c["enabled"] and self.es["news_on"])}
+
+    def _news_for(self, sym: str) -> dict:
+        """5 raw news features at the replay clock (see engine/newsfeat.py); zeros + has_news=0 when news is off/disabled."""
+        from ..instruments import SYMBOLS
+        from ..market.demo import STEP_MS
+        from .newsfeat import ZERO, step_features
+        nc = self.news_cfg()
+        if not self.es["news_on"] or not nc["enabled"]:
+            return {**ZERO, "news_on": 0}
+        key = (self.sess.label, self.es["session_no"], nc["scope"])
+        if getattr(self, "_news_key", None) != key:           # market-wide: all symbols feed ONE stream (as in training)
+            self._news_ev = {}
+            self._news_key = key
+        ck = sym if nc["scope"] == "matched" else "*"
+        if ck not in self._news_ev:
+            syms = [sym] if nc["scope"] == "matched" else list(SYMBOLS)
+            self._news_ev[ck] = [(n["idx"] * STEP_MS, n["score"]) for s_ in syms
+                                 for n in self.store.news_items(self.sess, s_, self.es["session_no"])]
+        return {**step_features(self.es["idx"] * STEP_MS, self._news_ev[ck]), "news_on": 1}
 
     def quote_state(self, sym: str, rd: dict, window: bool = False) -> dict:
         i = self.es["idx"]
@@ -433,13 +449,12 @@ class Engine:
         inv = self._house_qty(sym)
         cap = d(settings.capital0)
         hs_cash = self._house_cash()
-        hn, ns = self._news_for(sym)
+        nf = self._news_for(sym)
         st = {"mid": float(rd["mid"]), "spread_bp": float(f[0]), "imbalance": float(f[1]),
               "micro_minus_mid_bp": float(f[2]), "ret_10s_bp": float(f[3]), "ret_1m_bp": float(f[4]),
               "ret_5m_bp": float(f[5]), "vol_1m_bp": float(f[6]), "flow_imbalance_10s": float(f[7]),
               "inventory_norm": float(inv / zmax) if zmax > 0 else 0.0,
-              "cash_norm": float(max(0, min(2, hs_cash / cap))), "has_news": hn, "news_score": ns,
-              "target_norm": float(self.L("target_pct"))}
+              "cash_norm": float(max(0, min(2, hs_cash / cap))), "target_norm": float(self.L("target_pct")), **nf}
         if window:
             names, win = self.store.model_window(self.sess, sym, i, 120)
             st["window"] = win.tolist()
@@ -501,6 +516,12 @@ class Engine:
                 out = self.rule.predict(state)
                 model_info = {"mode": "rule", "version": self.rule.version, "latency_ms": 0, "fallback_reason": None}
             raw = {k: float(out[k]) for k in ("center_bp", "half_spread_bp", "bid_split", "ask_split")}
+            _nc = self.news_cfg()
+            _on = bool(_nc["enabled"] and self.es["news_on"])
+            model_info["news"] = {"on": _on, "scope": _nc["scope"], "backend": _nc["backend"],
+                                  "has": int(state["has_news"]) if _on else 0, "synthetic": True,
+                                  "vector": {k: state[k] for k in ("news_score", "news_count_30m", "news_mins_since_last", "has_news", "news_max_abs")} if _on else None,
+                                  "score": float(state["news_score"]) if _on else None}
             self.meters["inference_ms"] = float(model_info.get("latency_ms") or 0)
         valid_until = wall + int(min(2 * STEP_S * 1000 / max(1, self.es["speed"]), QUOTE_MAX_AGE_MS))
         bids: list[Level] = []
@@ -1332,6 +1353,7 @@ class Engine:
             "avg_cost_before": str(inv.value / inv.qty) if inv.qty else None,
             "spread_earned": str(spread), "fee": str(fee), "quote_mode": rec.mode,
             "inv_limit": str(self.L("max_inventory", sym)), "news_on": self.es["news_on"],
+            "news": rec.model_info.get("news"),
             "run_id": self.es["run_id"], "session_no": self.es["session_no"], "user_email_hidden": True,
         }
         for hz in MARKOUT_H:
@@ -1604,6 +1626,9 @@ class Engine:
         return {"quoter_mode": mode}
 
     def cmd_news_toggle(self, s: Session, admin: str, on: bool) -> dict:
+        if not self.news_cfg()["enabled"]:
+            raise ApiError("VALIDATION_ERROR", "The active model does not use a news input (its model card has news disabled), "
+                                               "so the news switch has no effect. Activate a news-enabled model first.")
         self.es["news_on"] = on
         self._audit(s, admin, "news_toggle", "engine", None, {"on": on})
         return {"news_on": on}

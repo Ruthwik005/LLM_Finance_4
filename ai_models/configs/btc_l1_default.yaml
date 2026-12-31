@@ -64,8 +64,12 @@ encoder:                      # market encoder (plan 5.2)
   embargo_steps: 1200
 
 news:
-  enabled: false              # PATH A: news is unmatched to crypto -> off by default (plan 3.7)
+  enabled: true               # REQUIRED branch: HF yahoo_finance_felixdrinkall, MARKET-WIDE stock sentiment (NOT ticker-matched to crypto)
+  scope: market_wide          # market_wide | matched (matched is not available) ; E2/E2p measure whether it helps
   matched: false
+  source: hf:Brianferrell787/financial-news-multisource/yahoo_finance_felixdrinkall
+  path: news/news.parquet     # relative to storage/; written by download_news prepare-hf
+  placebo_seed: 0             # seed of the score-shuffle placebo (news_placebo_*.npy)
   backend: finbert            # finbert | lexicon (lexicon = tiny stub for smoke runs, NOT FinBERT)
   delay_s: 60
   decay_halflife_min: 30
@@ -126,7 +130,7 @@ policy:
     expert_steps: 20000
   mask_prob: 0.1              # modality masking of signals / news blocks during training
   use_signals: true
-  use_news: false
+  use_news: true              # news is part of the main model (market-wide sentiment); E2p is its placebo
   eval_every: 10000
   eval_episodes: 16
   checkpoint_every: 10000

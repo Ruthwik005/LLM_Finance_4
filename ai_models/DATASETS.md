@@ -65,22 +65,44 @@ Parquet metadata key `quoteo_meta` records `synthetic: true/false`; `<SYM>/MANIF
 | J | Alpaca free tier | https://docs.alpaca.markets/docs/historical-stock-data-1 | free plan = IEX feed only (about 2.5% of volume), key required; only for the equity fallback path |
 | rejected | NSE bhavcopy, FI-2010 | | no free intraday ticks / normalised data cannot drive a simulator |
 
-## C. News (optional; the news branch is OFF by default and is never evidence on crypto)
-Free headlines are equity/general finance from other years: **no causal link to crypto in 2023** (plan 3.7). The news branch is a functional demo and a placebo control.
-In the app it stays disabled unless a model card says `news_matched: true`.
+## REQUIRED datasets (the whole default pipeline needs exactly these)
+Run every command from the **repo root** (the folder that contains `ai_models/`), with `ai_models/.venv` active or `make -C ai_models <target>`.
 
-| # | source | access | facts |
-|---|---|---|---|
-| H | Kaggle Benzinga analyst ratings | https://www.kaggle.com/datasets/miguelaenlle/massive-stock-news-analysis-db-for-nlpbacktests, file `analyst_ratings_processed.csv`; `pip install kaggle`, put YOUR token in `~/.kaggle/kaggle.json`, then `python -m ai_models.data.download_news kaggle` | REPORTED: 71.07 MB, 1,400,469 rows, columns `unnamed_0,title,date,stock`; dataset note: assume the article was published the **next** day for backtests. **UNVERIFIED**: the date range ("2009-2020") and timezone ("UTC-4"). Inspect the first rows and the hour-of-day histogram printed by `prepare-benzinga` before trusting any timezone. Content is Benzinga's (scraped): academic/non-commercial, cite |
-| H2 | HF `Brianferrell787/financial-news-multisource` | `huggingface-cli login`, accept the terms, then `huggingface-cli download Brianferrell787/financial-news-multisource --repo-type dataset --include "data/<one subset>/*" --local-dir ai_models/storage/raw/news/hf` | REPORTED by a reviewer: gated, non-commercial research, 24 subsets, about 57 M rows, about 20.7 GB; `date` is UTC ISO8601, rows with day-level time carry `time_precision:"day"`. Download ONE subset only and re-read the card licence |
-| I | FNSPID | HF `Zihan1004/FNSPID`, paper https://arxiv.org/abs/2402.06698 | REPORTED CC BY-NC 4.0, 29.6 GB repo (download only one news file, HEAD it first). Many rows have 00:00:00 time (day-level): daily context only |
-| K | FinBERT weights | https://huggingface.co/ProsusAI/finbert (`pip install transformers`) | licence **CC BY-NC-SA 4.0** (VERIFIED via the HF API): fine for research, not commercial; adaptations share-alike. Labels 0=positive, 1=negative, 2=neutral. About 440 MB (UNVERIFIED) |
-| L | Financial PhraseBank | HF / Kaggle mirrors | CC BY-NC-SA; URL UNVERIFIED; sanity check of FinBERT only |
-| M | CryptoPanic free API, GDELT 2.0, RSS archives | | ALL UNVERIFIED for 2023 history. The only route to MATCHED crypto news; spike one day first |
+| # | dataset | command | size | status |
+|---|---|---|---|---|
+| 1 | Binance USD-M `bookTicker` (daily zips) | `python -m ai_models.data.download_binance --symbol BTCUSDT --start 2023-06-01 --end 2023-07-30` | about 60 days, several GB of zips (deleted after conversion) | listing + one-day download VERIFIED (section A) |
+| 2 | Binance USD-M `aggTrades` (daily zips) | same command as 1 (downloads both); then `python -m ai_models.data.convert_binance --symbol BTCUSDT --start 2023-06-01 --end 2023-07-30 --delete-raw` | replay store about 100 MB | VERIFIED (section A) |
+| 3 | HF `Brianferrell787/financial-news-multisource`, folder `data/yahoo_finance_felixdrinkall/` | `huggingface-cli login` (once, accept the terms on the dataset page; gated, automatic approval, research use only), then `make -C ai_models news` or the three commands below | one parquet shard, about 31 MB (file list VERIFIED through the public HF API) | **download, schema and 2023-06/07 coverage NOT VERIFIED: nobody has logged in and read the data yet. Run `verify`.** |
+| 4 | FinBERT weights `ProsusAI/finbert` | downloaded automatically on first `score_news` (cached in `~/.cache/huggingface`) | about 440 MB | VERIFIED: ran on dummy headlines, labels (pos, neg, neu) correct, about 370 headlines/s on a 10-core laptop CPU, batch 32 |
 
-Prepared schema (`news.parquet`): `news_id, published_at_utc, headline, tickers, source, raw_tz_assumed, time_precision, news_matched`. `score_news.py` scores each `news_id`
-once (parquet cache), applies `published_at + 60 s <= t` availability and builds the 5-d per-step vector. **Not tested here:** the real FinBERT backend (no
-transformers install/download in this session); the smoke run uses the clearly labelled `lexicon` stub.
+News commands (HF subset, from the repo root):
+```bash
+huggingface-cli login                                   # paste YOUR read token in your terminal; never in a chat
+python -m ai_models.data.download_news hf --subset yahoo_finance_felixdrinkall
+python -m ai_models.data.download_news prepare-hf --start 2023-06-01 --end 2023-07-31      # -> ai_models/storage/news/news.parquet
+python -m ai_models.data.download_news verify --start 2023-06-01 --end 2023-07-30          # EXITS 1 if any day has < 20 headlines
+```
+`verify` prints per-day headline counts and the hour-of-day (UTC) histogram. **Coverage of 2023-06 and 2023-07 must be confirmed with this command before
+training**; if it fails the subset does not cover the window (change `data.start/end` or disable news). Not claimed by this repo.
+
+## C. News branch: what it is, honestly
+The required news is **stock news (Yahoo Finance), not crypto news**. It is used as **market-wide sentiment**: all tickers are aggregated into one stream, scored by FinBERT,
+and turned into the 5-d news vector (decayed score with a 30-min half-life, headline count in the last 30 min, minutes since the last headline, has-news flag, max |score| in the
+last 30 min). It is **not ticker-matched to the traded crypto** (`news_matched=false`, `news_scope="market_wide"`); the model card says `news.scope = "market_wide"`.
+Experiment E2 (news) vs E1 and the placebo E2p (same arrival times, scores shuffled across headlines) measure whether it helps. **No news-alpha claim is made.**
+Only headlines with `published + 60 s <= t` are visible at step t. Rows with day-level `time_precision` are excluded (no intraday time); the same headline within 10 minutes is deduplicated.
+
+Prepared schema (`news.parquet`): `news_id, published_at_utc, headline, tickers, source, raw_tz_assumed ('UTC'), time_precision, news_matched (false), news_scope ('market_wide')`.
+Schema assumptions about `extra_fields` (keys `stocks`, `time_precision`, `publisher`) come from the dataset card and are **UNVERIFIED** until a real shard is read; `prepare-hf` prints the
+`time_precision` values it finds so you can check.
+
+| # | source | status |
+|---|---|---|
+| K | FinBERT weights https://huggingface.co/ProsusAI/finbert | licence **CC BY-NC-SA 4.0** (VERIFIED via the HF API): research only; adaptations share-alike |
+| rejected | Kaggle Benzinga analyst ratings | ends about 2020, no overlap with the 2023 Binance window |
+| not required | FNSPID, Tardis, CryptoPanic / GDELT (the only route to MATCHED crypto news, unverified for 2023) | out of the required set |
+
+Smoke and synthetic configs use SYNTHETIC headlines (`download_news synthetic`, source `synthetic`) and the clearly labelled `lexicon` stub, never FinBERT.
 
 ## D. Synthetic data (smoke only)
 `python -m ai_models.data.synthetic --start 2023-06-01 --end 2023-06-12 --hours 3` writes **SYNTHETIC** days (hidden slow alpha drives returns, trade-flow
@@ -90,4 +112,4 @@ imbalance and L1 size imbalance so that the models have something to learn). Use
 Per day: schema, crossed/locked books, non-positive prices or quantities, monotonic timestamps, 500 ms regularity, spread sanity (0-50 bp), gap share, coverage vs the median
 (< 50% = error), NaNs. After features exist: fixed F=25 schema, train/val/test gap days, scaler fitted on train only (recomputed and compared), and a **causality test**
 (features recomputed on a truncated series must equal the full-series values at the same row, i.e. no look-ahead). Writes `<run>/data_audit.json`, exits non-zero on error.
-Checks from the plan not implemented yet: daily coverage < 50% *exclusion*, news timezone histogram test (printed by `prepare-benzinga`, judged by eye), news dedupe by 10-min window.
+Checks from the plan not implemented yet: daily coverage < 50% *exclusion*, (news dedupe by 10-min window is now done in `prepare-hf`).

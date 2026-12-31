@@ -79,6 +79,19 @@ def log_detail(s: Session, f: Fill) -> dict:
         if raw:
             lines.append(f"Model proposed centre {raw.get('center_bp', 0):+.2f} bp, half-spread {raw.get('half_spread_bp', 0):.2f} bp "
                          f"(model {fl.get('model_version')}, {float(fl.get('model_latency_ms') or 0):.0f} ms)")
+        nw = fl.get("news") or {}
+        if nw.get("on"):
+            if nw.get("scope") == "market_wide":
+                if nw.get("has"):
+                    lines.append(f"News input was on: market-wide headline sentiment, not specific to this asset "
+                                 f"(1 recent headline, sentiment score {float(nw.get('score') or 0):+.2f}).")
+                else:
+                    lines.append("News input was on: market-wide headline sentiment, not specific to this asset "
+                                 "(no recent headline at this moment).")
+            else:
+                lines.append(f"News input was on: asset-matched headlines ({'1 recent headline, sentiment score ' + format(float(nw.get('score') or 0), '+.2f') if nw.get('has') else 'no recent headline'}).")
+        else:
+            lines.append("News input was off for this quote.")
         sections.append({"kind": "MODEL", "title": "What the model saw and output", "lines": lines,
                          "note": "Model output - not an explanation"})
     elif mode == "fallback":

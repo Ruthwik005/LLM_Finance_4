@@ -161,3 +161,20 @@ the three symbols concurrently on worker threads (event-loop lag stays below 2 m
   set explicitly, overrides the stored value at every start (otherwise change it with `PUT /admin/limits`).
 * Model mode at 20x: each step waits up to `model_timeout_ms` for the model, so steps can run slower than 25 ms.
 * Admin accounts have no trading account: `/orders*`, `/funds*`, `/holdings` answer 403 for them.
+
+## News input
+
+News is a model input, not an event trigger. What the model receives depends on the active model's `model_card.json` block
+`"news": {"enabled", "scope": "market_wide"|"matched"|"none", "source", "backend": "finbert"|"lexicon"}` (cards without it count as
+scope `none`, disabled).
+
+* **Scope `market_wide`** (the trained default): a sentiment score from general stock-market headlines (HF
+  `financial-news-multisource`, `yahoo_finance_felixdrinkall` subset). It is NOT matched to the traded asset.
+* `GET /api/admin/models` items and `/api/admin/overview` `status.news` (`{enabled, scope, on}`) expose this.
+* `POST /api/admin/news/toggle` is allowed whenever the active model's card has `news.enabled` true; otherwise it is rejected
+  (`VALIDATION_ERROR`) with an explanation. With the rule quoter or a news-off model the toggle has no effect and is refused.
+* The fill explanation (MODEL section) says whether the news input was on; for `market_wide` it states "market-wide headline
+  sentiment, not specific to this asset" and shows the score / headline count only when news was on. It never claims the model
+  reacted to a headline.
+* `GET /api/news/{sym}` (trader-facing) stays `illustrative: true`: headlines appear only once their replay time has passed, and
+  when no real news data is installed the deterministic demo headlines are shown, labelled illustrative.

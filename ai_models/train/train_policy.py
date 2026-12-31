@@ -88,8 +88,9 @@ def main() -> None:
     out = run_dir(cfg, a.out_name)
     tick = cfg["data"]["tick_size"]
     enc_rep = read_json(run_dir(cfg, a.enc_name, create=False) / "encoder_report.json")
-    train_d = EnvData(cfg, "train", a.enc_name, rl_start_row=enc_rep["rl_train_start_row"] if cfg["encoder"]["train_frac_of_train"] < 1 else 0)
-    val_d = EnvData(cfg, "val", a.enc_name)
+    train_d = EnvData(cfg, "train", a.enc_name, rl_start_row=enc_rep["rl_train_start_row"] if cfg["encoder"]["train_frac_of_train"] < 1 else 0,
+                     news_placebo=bool(pc.get("news_placebo")))
+    val_d = EnvData(cfg, "val", a.enc_name, news_placebo=bool(pc.get("news_placebo")))
     sig_off, news_off = not pc["use_signals"], not pc["use_news"]
     n_envs = pc["n_envs"]
     env_cfg = dict(cfg["env"])
@@ -119,7 +120,7 @@ def main() -> None:
 
     meta = {"mode": a.mode, "init_from": a.init_from, "algo": algo, "arch": sig_now, "feature_hash": feature_hash(),
             "encoder_kind": cfg["encoder"]["kind"], "fill_mode": env_cfg["fill_mode"], "env": env_cfg, "obs_dim": D,
-            "use_signals": pc["use_signals"], "use_news": pc["use_news"], "seed": cfg["seed"], "config_hash": stable_hash(pc),
+            "use_signals": pc["use_signals"], "use_news": pc["use_news"], "news_placebo": bool(pc.get("news_placebo")), "seed": cfg["seed"], "config_hash": stable_hash(pc),
             "synthetic_data": read_json(run_dir(cfg, "features", create=False) / "features.json")["synthetic"]}
 
     if a.mode == "pretrained":

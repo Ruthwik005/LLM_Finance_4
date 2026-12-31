@@ -27,11 +27,12 @@ encoder:
   max_train_windows: 40000
   max_val_windows: 15000
   embargo_steps: 700
-news: {enabled: true, matched: false, backend: lexicon}
+news: {enabled: true, scope: market_wide, matched: false, backend: lexicon, source: synthetic, path: news/synthetic_news.parquet}   # SYNTHETIC headlines + lexicon STUB (not FinBERT)
 env:
   episode_steps: 400
   warmup_steps: 1500
 policy:
+  use_news: true
   steps: 3000
   n_envs: 8
   buffer_size: 50000

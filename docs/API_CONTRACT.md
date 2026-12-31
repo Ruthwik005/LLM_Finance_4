@@ -93,7 +93,11 @@ class ModelQuoter:
     def predict(self, state: dict) -> dict
 # state (all floats, bp = basis points of mid):
 #   mid, spread_bp, imbalance, micro_minus_mid_bp, ret_10s_bp, ret_1m_bp, ret_5m_bp, vol_1m_bp,
-#   flow_imbalance_10s, inventory_norm (inventory / max_inventory, in [-1,1]), cash_norm, has_news(0/1), news_score,
+#   flow_imbalance_10s, inventory_norm (inventory / max_inventory, in [-1,1]), cash_norm,
+#   news (RAW 5-d vector, identical to training's train/score_news.py features; zeros + news_on=0 when news is off or the card has news disabled):
+#     news_score (decayed sum of visible scores, 30-min half-life, unbounded), news_count_30m, news_mins_since_last (cap 240; 240 if none),
+#     has_news(0/1 = count_30m>0), news_max_abs (max |score| in last 30 min), news_on(0/1). Headlines visible from published+60 s.
+#     Older states with only news_score+has_news are still accepted. Scores are synthetic/illustrative in the demo backend.
 #   plus "window": list of the last 120 feature vectors (optional, for the encoder), "feature_names": [...]
 # returns:
 #   {"center_bp": float, "half_spread_bp": float, "bid_split": float in [0,1], "ask_split": float in [0,1],

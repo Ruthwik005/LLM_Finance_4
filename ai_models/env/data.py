@@ -9,7 +9,8 @@ from ai_models.common import STEP_MS, read_json, run_dir
 
 
 class EnvData:
-    def __init__(self, cfg: dict, split: str, enc_name: str = "encoder", rl_start_row: int = 0, episode_steps: int | None = None):
+    def __init__(self, cfg: dict, split: str, enc_name: str = "encoder", rl_start_row: int = 0, episode_steps: int | None = None,
+                 news_placebo: bool = False):
         fdir = run_dir(cfg, "features", create=False) / split
         edir = run_dir(cfg, enc_name, create=False)
         self.split = split
@@ -25,7 +26,9 @@ class EnvData:
         sdir = run_dir(cfg, "signals", create=False)
         self.sig = np.load(sdir / f"signals_{split}.npy", mmap_mode="r") if (sdir / f"signals_{split}.npy").exists() else None
         ndir = run_dir(cfg, "news", create=False)
-        self.news = np.load(ndir / f"news_{split}.npy", mmap_mode="r") if (ndir / f"news_{split}.npy").exists() else None
+        nf = ndir / f"news_{'placebo_' if news_placebo else ''}{split}.npy"      # placebo = same arrival times, scores shuffled
+        self.news = np.load(nf, mmap_mode="r") if nf.exists() else None
+        self.news_placebo = news_placebo
         self.embed_dim = self.emb.shape[1]
         T = int(episode_steps or cfg["env"]["episode_steps"])
         warm = int(cfg["env"]["warmup_steps"])

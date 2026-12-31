@@ -34,3 +34,11 @@ Shortcuts: `B` buy, `S` sell, `/` search, `Cmd/Ctrl+K` palette, `Esc` close, `?`
 
 - Order review treats quote validity windows under 3 s as advisory (the engine enforces your tolerance); longer windows auto-refresh at most twice and then ask for a manual refresh.
 - Crypto instruments carry a `crypto` tag; prices are labelled replayed, never live.
+
+## News
+
+The Model centre cards and the Admin News monitor show a scope badge from the model card: "Market-wide sentiment (stock headlines)",
+"Asset-matched" or "No news", with a short explainer that no quote is claimed to react to a single headline. The news switch is
+disabled (with the reason shown) when the active model has no news input. The trader Headlines panel keeps its "illustrative" label
+and a tooltip that headlines are general market news. Mock mode (`VITE_MOCK`) includes the news fields: `sac-v7` is market-wide,
+`sac-v6` and the rule quoter have no news.
