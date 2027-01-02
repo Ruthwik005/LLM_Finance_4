@@ -1,2 +1,0 @@
-# E3b: Transformer with time pooling
-encoder: {kind: transformer, heads: 4}

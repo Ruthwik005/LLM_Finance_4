@@ -12,7 +12,7 @@ Based on the IMM paper (Imitative Market Maker, IJCAI 2024), extended with multi
 |---|---|
 | [`apps/backend`](apps/backend/README.md) | FastAPI dealer: replay clock, matching engine, double-entry ledger, risk checks, auth, REST + WebSocket API |
 | [`apps/web`](apps/web/README.md) | React + TypeScript UI: trader app and admin control room |
-| [`ai_models`](ai_models/README.md) | All model code: free dataset links, training from scratch / fine-tune / pretrained, evaluation, export, and the serving package the backend loads |
+| [`ai_models`](ai_models/README.md) | One resumable training file (`quoteo_train.py`, Colab notebook included), dataset links, plus `export/` and `serving/` that connect models to the app |
 | [`docs`](docs/PROJECT_PLAN.md) | Full project plan and the API contract the three parts are built against ([`API_CONTRACT.md`](docs/API_CONTRACT.md)) |
 
 ## Quick start
@@ -39,7 +39,7 @@ On first start the backend generates **synthetic** demo market data if none exis
 
 ## Models
 
-The app runs with a rule-based quoter out of the box. To train and plug in AI models, follow [`ai_models/README.md`](ai_models/README.md) section 2 (exact 3-day command list; datasets in [`ai_models/DATASETS.md`](ai_models/DATASETS.md)); exported models appear in the admin Model Centre and fall back to the rule quoter on timeout or bad output.
+The app runs with a rule-based quoter out of the box. To train and plug in AI models, follow [`ai_models/README.md`](ai_models/README.md) (single training file, Colab/terminal commands, resume, data-size guide, honest accuracy; datasets in [`ai_models/DATASETS.md`](ai_models/DATASETS.md)); exported models appear in the admin Model Centre and fall back to the rule quoter on timeout or bad output.
 
 ## Honest status
 

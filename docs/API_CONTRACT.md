@@ -5,7 +5,7 @@ Subset of `docs/PROJECT_PLAN.md` (sections 4, 6, 9, 10) with pinned shapes. If t
 ## Layout
 - `apps/backend/` — Python package `dealer` (FastAPI). Run: `cd apps/backend && uvicorn dealer.main:app --port 8000`.
 - `apps/web/` — React 18 + TypeScript + Vite + Tailwind. Dev server port 5174. Vite proxies `/api` (HTTP and WebSocket) to `http://localhost:8000`.
-- `ai_models/` — all model code, dataset links, training recipes, a serving package the backend imports (optional; backend falls back to the rule quoter).
+- `ai_models/` — all model code, dataset links, training recipes, one training file `quoteo_train.py`, plus `serving/` and `export/` (the only other code) that connect a trained model to the app; the backend imports `ai_models.serving` and `ai_models.quoteo_train` (optional; backend falls back to the rule quoter).
 - Existing `src/`, `frontend/`, `scripts/` (research pipeline) stay untouched unless a file is copied/adapted into `ai_models/`.
 
 ## Conventions

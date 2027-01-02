@@ -1,6 +1,7 @@
-"""Quoteo AI models: data, features, training, evaluation, serving.
+"""Quoteo AI models.
 
-Run everything from the REPO ROOT as modules, e.g. ``python -m ai_models.train.run_pipeline``.
-The backend imports only ``ai_models.serving`` (see ai_models/README.md).
+quoteo_train.py  = ALL training code (one file, Colab-resumable): `python ai_models/quoteo_train.py <stage> --help`.
+serving/ + export/ = the only other code: they connect a trained model to the app (`python -m ai_models.export.export_to_app`,
+`ai_models.serving.load_quoter`). The backend imports `ai_models.serving` and `ai_models.quoteo_train` (feature code, numpy + pandas only).
 """
 __version__ = "0.1.0"

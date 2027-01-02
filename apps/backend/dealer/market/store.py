@@ -136,8 +136,7 @@ def _train_features(bid, ask, bq, aq, mid, midf, tt, tp, tq, ts, t0: int, n: int
         from ..config import REPO_ROOT
         if str(REPO_ROOT) not in sys.path:
             sys.path.append(str(REPO_ROOT))
-        from ai_models.common import FEATURE_NAMES as AI_NAMES
-        from ai_models.features.builder import compute_features
+        from ai_models.quoteo_train import FEATURE_NAMES as AI_NAMES, compute_features
     except Exception as e:  # noqa: BLE001
         return None, None, f"ai_models not importable ({e})"
     try:

@@ -1,6 +1,6 @@
 """Register Bybit replay files produced by the ai_models converter (`--backend-out`) with the backend replay store.
 
-The converter (ai_models.data.convert_bybit) does the heavy work (ob500 rebuild on the 500 ms grid, trades, 5 levels) and
+The converter (`python ai_models/quoteo_train.py data`) does the heavy work (ob500 rebuild on the 500 ms grid, trades, 5 levels) and
 writes `<SYM>_<date>.parquet` + `<SYM>_<date>_trades.parquet`. This module validates those files and updates the
 manifest; importing real data REPLACES the synthetic demo files in the replay directory.
 """
@@ -27,7 +27,7 @@ def import_bybit(symbol_venue: str, date: str, out_dir: Path, src: str | None = 
     b_src, t_src = src_dir / f"{sym}_{date}.parquet", src_dir / f"{sym}_{date}_trades.parquet"
     if not b_src.exists() or not t_src.exists():
         raise SystemExit(f"converter output not found in {src_dir} ({b_src.name}, {t_src.name}). Run the ai_models Bybit "
-                         f"converter with --backend-out {src_dir} first (python -m ai_models.data.convert_bybit).")
+                         f"converter with --backend-out {src_dir} first (python ai_models/quoteo_train.py data ... --backend-out DIR).")
     book = pd.read_parquet(b_src)
     miss = [c for c in BOOK_COLS + LEVEL_COLS if c not in book.columns]
     if miss:

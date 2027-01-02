@@ -1,10 +1,11 @@
 """Export a trained run to `artifacts/models/<name>/` so the app's Model Centre lists it and `load_quoter` can serve it.
 
-    python -m ai_models.export.export_to_app --config fast_smoke.yaml --policy policy_finetune --name quoteo-smoke-v0 --kind smoke
-    python -m ai_models.export.export_to_app --config btc_bybit_default.yaml --policy policy_E5 --encoder enc_E5 --name quoteo-btc-sac-v1 --kind research
-    python -m ai_models.export.export_to_app --config fast_smoke.yaml --rule-only --name quoteo-smoke-ltiic    # tuned LTIIC on LightGBM signals, no NN
+    python -m ai_models.export.export_to_app --preset fast_smoke --storage <storage> --policy policy_finetune --name quoteo-smoke-v0 --kind smoke
+    python -m ai_models.export.export_to_app --preset bybit_3day --storage <storage> --policy policy_E5 --encoder enc_E5 --name quoteo-btc-sac-v1 --kind research
+    python -m ai_models.export.export_to_app --preset fast_smoke --storage <storage> --rule-only --name quoteo-smoke-ltiic    # tuned LTIIC on LightGBM signals, no NN
+The run is selected exactly like in quoteo_train.py (--preset / --config / --set / --storage / --run-dir); `--config fast_smoke.yaml` still maps to the preset.
 Directory written: model_card.json, serving_config.json, lgbm_H*.txt, calib.json, encoder.pt, policy.pt, expert.json.
-`--zip` also writes <name>.zip next to it (for sharing / publishing, see pretrained/README.md).
+`--zip` also writes <name>.zip next to it (for sharing / publishing).
 Metrics in the card are copied from the run's reports and ONLY if they exist; nothing is invented. Smoke models are labelled.
 """
 from __future__ import annotations
@@ -15,12 +16,35 @@ import shutil
 import zipfile
 from pathlib import Path
 
-from ai_models.common import REPO_ROOT, FEATURE_NAMES, HORIZON_NAMES, add_common_args, config_from_args, read_json, run_dir, stable_hash, write_json
+from ai_models.quoteo_train import (DEFAULT_PRESET, FEATURE_NAMES, HORIZON_NAMES, PRESETS, REPO_ROOT, build_config, read_json, run_dir,
+                                    set_locations, stable_hash, write_json)
+
+
+def add_run_args(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--preset", default=DEFAULT_PRESET, choices=sorted(PRESETS), help="same preset the run was trained with")
+    ap.add_argument("--config", nargs="*", default=[], help="YAML/JSON file(s) (or preset names such as fast_smoke.yaml) merged over the preset")
+    ap.add_argument("--set", dest="set", action="append", default=[], metavar="a.b=value")
+    ap.add_argument("--storage", default=None, help="storage dir of the run (env QUOTEO_STORAGE)")
+    ap.add_argument("--run-dir", default=None)
+    ap.add_argument("--symbol", default=None)
+    ap.add_argument("--start", default=None)
+    ap.add_argument("--end", default=None)
+
+
+def config_from_args(a) -> dict:
+    set_locations(a.storage, None)
+    cfg = build_config(a.preset, a.config, a.set)
+    for k in ("symbol", "start", "end"):
+        if getattr(a, k):
+            cfg["data"][k] = getattr(a, k)
+    if a.run_dir:
+        cfg["_run_dir"] = str(Path(a.run_dir).resolve())
+    return cfg
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    add_common_args(ap)
+    add_run_args(ap)
     ap.add_argument("--name", required=True)
     ap.add_argument("--policy", default="policy", help="policy directory name under the run dir")
     ap.add_argument("--encoder", default="encoder")
@@ -58,7 +82,7 @@ def main() -> None:
         pol_meta = read_json(rd / a.policy / "policy_meta.json")
         use_sig, use_news, algo = pol_meta["use_signals"], pol_meta["use_news"], pol_meta["algo"]
     elif not expert_p.exists():
-        raise SystemExit("--rule-only needs eval/expert_params.json (run ai_models.evaluate.run_ladder first)")
+        raise SystemExit("--rule-only needs eval/expert_params.json (run `python ai_models/quoteo_train.py tune` first)")
     news_meta = run_dir(cfg, "news", create=False) / "news_meta.json"
     serving_cfg = {"feature_names": FEATURE_NAMES, "feature_schema_hash": stable_hash(list(FEATURE_NAMES)), "scaler": {k: scaler[k] for k in ("mean", "std", "clip")}, "encoder": cfg["encoder"],
                    "env": pol_meta.get("env", cfg["env"]), "tick_size": cfg["data"]["tick_size"], "use_signals": use_sig, "use_news": use_news,

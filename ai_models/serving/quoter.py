@@ -2,7 +2,7 @@
 
 state (floats): mid, spread_bp, imbalance, micro_minus_mid_bp, ret_10s_bp, ret_1m_bp, ret_5m_bp, vol_1m_bp, flow_imbalance_10s,
   inventory_norm in [-1,1], cash_norm (ignored: the policy trains with ample cash), has_news, news_score,
-  news_count_30m, news_mins_since_last, news_max_abs (RAW 5-d news vector, same formulas as train/score_news.py: decayed score (30 min
+  news_count_30m, news_mins_since_last, news_max_abs (RAW 5-d news vector, same formulas as quoteo_train.news_step_features: decayed score (30 min
   half-life, unbounded), headlines in last 30 min, minutes since last headline (cap 240), has_news, max |score| in last 30 min;
   headlines visible from published+60 s), optional "news_on" (0 => feed zeros, like training with news off). States carrying
   only the old two keys (news_score, has_news) still work (the other three are derived approximately). Optional "window" (list of the last feature vectors) + "feature_names" (names for the window columns).
@@ -20,8 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ai_models.common import F, FEATURE_NAMES, HORIZON_NAMES, stable_hash
-from ai_models.env.quote_builder import decode
+from ai_models.quoteo_train import F, FEATURE_NAMES, HORIZON_NAMES, stable_hash, decode
 
 SCALAR_TO_FEATURE = {"spread_bp": "spread_bp", "imbalance": "imbalance", "micro_minus_mid_bp": "micro_minus_mid_bp",
                      "ret_10s_bp": "ret_20_bp", "ret_1m_bp": "ret_120_bp", "ret_5m_bp": "ret_600_bp", "vol_1m_bp": "rvol_120_bp",
@@ -75,13 +74,12 @@ class ModelQuoter:
         if self.model_feature_names != list(FEATURE_NAMES) or model_hash != self.schema_hash:
             raise ValueError(f"feature schema mismatch: model {model_hash} ({len(self.model_feature_names)} features) vs code {self.schema_hash} "
                              f"({len(FEATURE_NAMES)} features); retrain/re-export the model with the current FEATURE_NAMES")
-        from ai_models.models.lightgbm_signals import SignalModel
+        from ai_models.quoteo_train import SignalModel
         self.signals = SignalModel(d, n_jobs=1) if (d / "lgbm_H20.txt").exists() else None
         self.encoder = self.actor = None
         self.expert = json.loads((d / "expert.json").read_text()) if (d / "expert.json").exists() else None
         if (d / "policy.pt").exists():
-            from ai_models.models.encoder import build_encoder
-            from ai_models.models.policy_io import load_actor
+            from ai_models.quoteo_train import build_encoder, load_actor
             ck = torch.load(d / "encoder.pt", map_location="cpu", weights_only=False)
             self.encoder = build_encoder(ck["encoder_cfg"])
             self.encoder.load_state_dict(ck["state"])
@@ -189,7 +187,7 @@ class ModelQuoter:
             out_signals = {HORIZON_NAMES[j]: {"down": float(sig[3 * j]), "flat": float(sig[3 * j + 1]), "up": float(sig[3 * j + 2])} for j in range(4)}
         z = float(np.clip(s["inventory_norm"], -1, 1))
         if self.actor is None:                                  # rule_ltiic kind: tuned LTIIC on calibrated signals
-            from ai_models.models.experts import ltiic_actions
+            from ai_models.quoteo_train import ltiic_actions
             raw = {"mid": np.array([s["mid"]]), "z_norm": np.array([z]), "p_up_1m": np.array([sig[5] if sig is not None else 0.0]),
                    "p_down_1m": np.array([sig[3] if sig is not None else 0.0])}
             act = ltiic_actions(raw, self.expert["ltiic"], self.env, self.tick)
@@ -207,7 +205,7 @@ class ModelQuoter:
             obs[0, k], obs[0, k + 1] = z, 1.0
             obs[0, k + 2:k + 6] = self._priv
             obs[0, k + 6:k + 8] = self._prev_act
-            from ai_models.models.policy_io import deterministic_action
+            from ai_models.quoteo_train import deterministic_action
             act = deterministic_action(self.actor, self.algo, obs)
         q = decode(act, np.array([s["mid"]]), np.array([z * self.env["max_inventory"]]), self.env, self.tick)
         self._prev_act = np.clip(np.asarray(act, np.float32).reshape(-1)[:2], -1.0, 1.0)

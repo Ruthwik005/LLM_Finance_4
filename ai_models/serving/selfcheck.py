@@ -1,7 +1,7 @@
 """Serving self-check: latency, output bounds, determinism and bad-input safety of an exported model directory.
 
-    python -m ai_models.serving.selfcheck --model-dir artifacts/models/<name> [--config fast_smoke.yaml] [--n 300]
-With --config it replays real rows of the run's TEST split as states (incl. the 120-step `window`); otherwise it uses a synthetic state.
+    python -m ai_models.serving.selfcheck --model-dir artifacts/models/<name> [--preset fast_smoke --storage <storage>] [--n 300]
+With a run (--preset/--storage) it replays real rows of the run's TEST split as states (incl. the 120-step `window`); otherwise it uses a synthetic state.
 """
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ai_models.common import FEATURE_NAMES, add_common_args, config_from_args, run_dir
+from ai_models.export.export_to_app import add_run_args, config_from_args
+from ai_models.quoteo_train import FEATURE_NAMES, run_dir
 
 
 def make_states(cfg: dict | None, n: int, seed: int = 0) -> list[dict]:
@@ -90,7 +91,7 @@ def check(model_dir: str, cfg: dict | None = None, n: int = 300, timeout_ms: flo
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    add_common_args(ap)
+    add_run_args(ap)
     ap.add_argument("--model-dir", required=True)
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--synthetic-state", action="store_true")

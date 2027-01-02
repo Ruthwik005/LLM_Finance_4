@@ -1,4 +1,4 @@
-"""Per-step 5-d news vector, IDENTICAL to ai_models.models.finbert.news_step_features (training side).
+"""Per-step 5-d news vector, IDENTICAL to ai_models.quoteo_train.news_step_features (training side).
 
 Keys passed in the model state dict (RAW units, the serving quoter standardises with the model's news_scaler):
   news_score            decayed sum of visible headline scores (30-min half-life), unbounded

@@ -36,7 +36,7 @@ Real admins: `python -m dealer.cli create-admin --email you@example.com` (prompt
 |---|---|
 | `python -m dealer.cli seed` | create schema, house capital (1,000,000 VUSD), opening inventory, demo users (idempotent) |
 | `python -m dealer.cli make-demo-data [--out DIR] [--seed N]` | write deterministic SYNTHETIC replay parquet (`artifacts/replay/`) |
-| `python -m dealer.cli import-bybit --symbol BTCUSDT --date 2023-06-01 [--src DIR] [--out DIR]` | register Bybit linear-perp replay files written by the `ai_models` converter (`python -m ai_models.data.convert_bybit ... --backend-out artifacts/replay`: ob500 rebuilt on the 500 ms grid, trades, 5 book levels). Validates the 5-level columns and updates `manifest.json`. Importing real data replaces the synthetic files in the output directory. |
+| `python -m dealer.cli import-bybit --symbol BTCUSDT --date 2023-06-01 [--src DIR] [--out DIR]` | register Bybit linear-perp replay files written by the `ai_models` converter (`python ai_models/quoteo_train.py data --backend-out artifacts/replay`: ob500 rebuilt on the 500 ms grid, trades, 5 book levels). Validates the 5-level columns and updates `manifest.json`. Importing real data replaces the synthetic files in the output directory. |
 | `python -m dealer.cli create-admin --email E [--password P] [--name N]` | create an admin |
 
 Replay file format (`artifacts/replay/`): `{SYM}_{YYYY-MM-DD}.parquet` (`ts_ms,bid,ask,bid_qty,ask_qty` = level 1, plus `bid_px2..5,bid_qty2..5,ask_px2..5,ask_qty2..5`; optional `ofi_l1,ofi_l5` and `bid_dep_*/ask_dep_*` bands; regular 500 ms grid,
@@ -118,7 +118,7 @@ Install the optional model dependencies into the backend venv (torch ~125 MB, li
 
 ```bash
 .venv/bin/pip install -r requirements-model.txt
-sh ../../ai_models/scripts/fix_macos_libomp.sh .venv/bin/python   # macOS only, if lightgbm complains about libomp
+brew install libomp   # macOS only, if lightgbm complains about libomp
 ```
 
 Verified with `quoteo-smoke-v0` and `quoteo-smoke-v0-rule`: inference 1 to 20 ms per symbol (150 ms budget), the engine awaits
@@ -129,7 +129,7 @@ the three symbols concurrently on worker threads (event-loop lag stays below 2 m
   (`model busy: previous inference still running`). Rolling state is reset on every session change and replay restart.
 * **State** sent to `predict()`: the contract scalars (bp units; `vol_1m_bp` is the 1-minute volatility) plus `window` = last 120
   rows of the `len(FEATURE_NAMES)` (45) `ai_models` training features computed by the shared
-  `ai_models.features.builder.compute_features` over the replay grid (from the 5 book levels, trades, depth bands and OFI)
+  `ai_models.quoteo_train.compute_features` (import-light: numpy + pandas only) over the replay grid (from the 5 book levels, trades, depth bands and OFI)
   and `feature_names`. If that window cannot be built (ai_models not importable, replay data without levels 2-5, feature
   error) the symbol is flagged `degraded` (reason in the state dict and the quote's fallback reason) and the RULE quoter is
   used: the backend never falls back to an 8-feature or mean-filled window. `serving/quoter.py`

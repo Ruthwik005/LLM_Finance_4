@@ -1,2 +1,0 @@
-# E3: TCN + multi-head attention over the FEATURE axis (replaces IMM's FxF spatial attention)
-encoder: {kind: tcn_mha, heads: 4}
