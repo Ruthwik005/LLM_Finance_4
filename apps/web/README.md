@@ -1,6 +1,8 @@
 # Quoteo web
 
-React 18 + TypeScript + Vite + Tailwind UI for **Quoteo**, a simulated broker where users trade against an AI market maker (virtual money only). It follows `docs/API_CONTRACT.md` exactly.
+See [the operating guide](../../docs/MARKET_DATA.md) for live data, replay, model compatibility and verification.
+
+React 18 + TypeScript + Vite + Tailwind UI for **Quoteo**, a simulated broker where users trade against a rule-based or AI market maker (virtual money only). It follows `docs/API_CONTRACT.md` exactly.
 
 ## Run
 

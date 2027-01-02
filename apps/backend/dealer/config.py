@@ -40,7 +40,34 @@ class Settings:
         self.rl_register_per_min = int(os.environ.get("RL_REGISTER_PER_MIN", "10"))
         self.rl_kill_per_min = int(os.environ.get("RL_KILL_PER_MIN", "5"))
         self.max_orders_per_min = int(os.environ.get("MAX_ORDERS_PER_MIN", "30"))   # default for a FRESH db; then PUT /admin/limits
+        self.rule = os.getenv("RULE_VARIANT", "ltiic")
+        self.gamma = float(os.getenv("RESERVATION_GAMMA", "0.01"))
+        self.horizon_min = float(os.getenv("RESERVATION_MINUTES", "1"))
+        if self.rule not in ("ltiic", "adaptive", "foic") or not 0 <= self.gamma <= 1 or not 0 < self.horizon_min <= 60:
+            raise ValueError("invalid reservation parameters")
         self.log_level = os.environ.get("LOG_LEVEL", "INFO")
 
 
 settings = Settings()
+
+
+def bounded(name, default, low, high):
+    value = int(os.getenv(name, default))
+    if not low <= value <= high:
+        raise ValueError(f"{name} outside [{low}, {high}]")
+    return value
+
+
+class FeedConfig:
+    mode = os.getenv("MARKET_DATA_MODE", "replay")
+    symbol = os.getenv("MARKET_SYMBOL", "BTCUSDT")
+    depth = int(os.getenv("BOOK_DEPTH", "1000"))
+    timeout = bounded("WS_TIMEOUT_S", 10, 2, 60)
+    retry = bounded("WS_RECONNECT_S", 3, 1, 60)
+    stale = bounded("MARKET_STALE_MS", 2000, 1000, 10000)
+    interval = bounded("AGGREGATION_MS", 500, 500, 500)
+    if mode not in ("live", "replay", "demo") or depth not in (50, 200, 1000) or symbol != "BTCUSDT":
+        raise ValueError("Unsupported market mode, Bybit depth or instrument")
+
+
+feed = FeedConfig()

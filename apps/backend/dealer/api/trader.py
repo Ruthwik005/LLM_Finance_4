@@ -44,12 +44,12 @@ async def market(sym: str, request: Request, ctx: Ctx = Depends(trader)):
 
 
 @router.get("/market/{sym}/candles")
-async def candles(sym: str, request: Request, tf: str = Query("1m", pattern="^(1m|5m|15m)$"),
+async def candles(sym: str, request: Request, tf: str = Query("1m", pattern="^(5s|1m|5m|15m)$"),
                   limit: int = Query(300, ge=1, le=1000), ctx: Ctx = Depends(trader)):
     eng = get_engine(request)
     sym = _sym(sym)
     inst = INSTRUMENTS[sym]
-    secs = {"1m": 60, "5m": 300, "15m": 900}[tf]
+    secs = {"5s": 5, "1m": 60, "5m": 300, "15m": 900}[tf]
     rows = eng.store.candles(eng.sess, sym, eng.es["idx"], eng.es["session_no"], secs, limit)
     dp = inst.price_dp
     return [{"t": r["t"], "o": fs(d(repr(r["o"])), dp), "h": fs(d(repr(r["h"])), dp), "l": fs(d(repr(r["l"])), dp),
@@ -76,7 +76,7 @@ async def news(sym: str, request: Request, limit: int = Query(20, ge=1, le=100),
     out = []
     for n in items[:limit]:
         out.append({"id": n["id"], "headline": n["headline"], "source": n["source"],
-                    "published_ms": eng.store.display_ts(eng.es["session_no"], n["idx"]),
+                    "published_ms": eng.store.hist_ts(eng.sess, n["idx"]),
                     "sentiment": {"label": n["label"], "score": f"{n['score']:.2f}"}, "illustrative": True})
     return out
 
@@ -134,7 +134,7 @@ def list_orders(request: Request, status: str = Query("all", pattern="^(open|all
     eng = request.app.state.engine
     q = select(Order).where(Order.user_id == ctx.user.id)
     if status == "open":
-        q = q.where(Order.status.in_(("open", "partly_filled")))
+        q = q.where(Order.type == "LIMIT", Order.status.in_(("open", "partly_filled")))
     if cursor:
         try:
             q = q.where(Order.engine_seq < int(cursor))
@@ -180,7 +180,12 @@ async def holdings(request: Request, ctx: Ctx = Depends(trader_only), db: Sessio
                       "pnl_pct": fs(pnl / h.cost * 100 if h.cost else ZERO, 2), "day_change": fs(dchg, 2)})
         tv += val
         tp += pnl
-    return {"items": items, "total_value": fs(tv, 2), "total_pnl": fs(tp, 2)}
+    entries = db.execute(select(LedgerEntry.credit, LedgerEntry.debit)
+                         .join(LedgerAccount, LedgerAccount.id == LedgerEntry.account_id)
+                         .where(LedgerAccount.code == f"USER:{ctx.user.id}:REALISED_PNL"))
+    realised = sum((credit - debit for credit, debit in entries), ZERO)
+    return {"items": items, "total_value": fs(tv, 2), "total_pnl": fs(tp, 2),
+            "realised_before_fees": fs(realised or ZERO, 2)}
 
 
 @router.get("/funds")

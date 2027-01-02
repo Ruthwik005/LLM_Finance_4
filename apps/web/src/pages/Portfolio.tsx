@@ -17,16 +17,16 @@ const PageHead = ({ title, sub, right }: { title: string; sub?: string; right?: 
 const TableSkel = () => <div className="space-y-2 p-4">{[0, 1, 2, 3].map((k) => <Skel key={k} className="h-11" />)}</div>
 
 export function Orders() {
-  const ins = useInstruments().data; const qd = (sym: string) => ins?.find((i) => i.symbol === sym)?.qty_dp ?? 4; const pd = (sym: string) => ins?.find((i) => i.symbol === sym)?.price_dp ?? 2; const [tab, setTab] = useState<'open' | 'all'>('open'); const qc = useQueryClient(); const [exp, setExp] = useState<string | null>(null); const nav = useNavigate()
+  const ins = useInstruments().data; const qd = (sym: string) => ins?.find((i) => i.symbol === sym)?.qty_dp ?? 4; const pd = (sym: string) => ins?.find((i) => i.symbol === sym)?.price_dp ?? 2; const [tab, setTab] = useState<'open' | 'all'>('all'); const qc = useQueryClient(); const [exp, setExp] = useState<string | null>(null); const nav = useNavigate()
   const q = useInfiniteQuery({ queryKey: ['orders', tab], queryFn: ({ pageParam }) => get<{ items: Order[]; next_cursor: string | null }>(`/orders${qs({ status: tab, limit: 50, cursor: pageParam })}`), initialPageParam: undefined as string | undefined, getNextPageParam: (l) => l.next_cursor ?? undefined, refetchInterval: 6000 })
   const cancel = useMutation({ mutationFn: (id: string) => del<Order>(`/orders/${id}`), onSuccess: () => { toast('info', 'Order cancelled'); qc.invalidateQueries({ queryKey: ['orders'] }); qc.invalidateQueries({ queryKey: ['funds'] }) }, onError: (e) => toast('error', 'Could not cancel', errMsg(e)) })
   const rows = q.data?.pages.flatMap((p) => p.items) ?? []
   return (
     <div>
-      <PageHead title="Orders" sub="Open orders wait for our price; history shows every order including rejected ones." right={<Segmented label="Order filter" value={tab} onChange={setTab} options={[{ v: 'open', label: 'Open' }, { v: 'all', label: 'History' }]} />} />
+      <PageHead title="Orders" sub="All orders includes filled, pending, cancelled and rejected orders." right={<Segmented label="Order filter" value={tab} onChange={setTab} options={[{ v: 'all', label: 'All orders' }, { v: 'open', label: 'Open' }]} />} />
       <div className="card overflow-hidden">
         {q.isLoading ? <TableSkel /> : q.error ? <ErrorState error={q.error} retry={() => q.refetch()} /> : !rows.length ? (
-          <Empty icon={<Inbox size={26} />} title={tab === 'open' ? 'No open orders' : 'No orders yet'} body={tab === 'open' ? 'Limit orders that have not reached our price wait here.' : 'Your first order will appear here, including any that were rejected.'} action={<Link className="btn-primary h-10" to="/stock/BTC">Place your first order</Link>} />
+          <Empty icon={<Inbox size={26} />} title={tab === 'open' ? 'No open orders' : 'No orders yet'} body={tab === 'open' ? 'Limit orders that have not reached our price wait here.' : 'Your first order will appear here, including any that were rejected.'} action={tab === 'open' ? <button className="btn-primary h-10" onClick={() => setTab('all')}>View all orders</button> : <Link className="btn-primary h-10" to="/stock/BTC">Place your first order</Link>} />
         ) : (
           <>
             <div className="hidden overflow-x-auto md:block">
@@ -37,7 +37,7 @@ export function Orders() {
                       <td className="td num text-muted">{fmtTime(o.created_ms)}</td><td className="td font-bold">{o.symbol}</td><td className="td"><SideChip side={o.side} /></td><td className="td text-muted">{o.type === 'MARKET' ? 'Market' : 'Limit'}</td>
                       <td className="td num text-right">{fmt(o.qty, qd(o.symbol))}</td><td className="td num text-right">{fmt(o.filled_qty, qd(o.symbol))}</td><td className="td num text-right">{fmt(o.avg_price ?? o.limit_price, pd(o.symbol))}</td>
                       <td className="td"><Chip tone={ST[o.status].tone}>{ST[o.status].label}</Chip></td><td className="td max-w-[260px] truncate text-xs text-muted" title={reasonText(o.reason_code, o.reason_text)}>{reasonText(o.reason_code, o.reason_text)}</td>
-                      <td className="td text-right" onClick={(e) => e.stopPropagation()}>{o.status === 'open' && <button className="btn-danger h-8 !px-3 text-xs" disabled={cancel.isPending} onClick={() => cancel.mutate(o.id)}><X size={13} />Cancel</button>}</td>
+                      <td className="td text-right" onClick={(e) => e.stopPropagation()}>{o.type === 'LIMIT' && (o.status === 'open' || o.status === 'partly_filled') && <button className="btn-danger h-8 !px-3 text-xs" disabled={cancel.isPending} onClick={() => cancel.mutate(o.id)}><X size={13} />Cancel</button>}</td>
                     </tr>
                     {exp === o.id && <tr key={o.id + 'x'} className="bg-surface2/40"><td colSpan={10} className="px-4 py-3"><OrderExpand qd={qd(o.symbol)} pd={pd(o.symbol)} o={o} onOpen={(f) => nav(`/trade/${f}`)} /></td></tr>}
                   </Fragment>))}</tbody></table>
@@ -47,7 +47,7 @@ export function Orders() {
                 <div className="flex justify-between text-sm num"><span className="text-muted">{o.type === 'MARKET' ? 'Market' : 'Limit'} · {fmt(o.filled_qty, qd(o.symbol))}/{fmt(o.qty, qd(o.symbol))}</span><span>{fmt(o.avg_price ?? o.limit_price, pd(o.symbol))}</span></div>
                 {o.reason_code && <p className="text-xs text-muted">{reasonText(o.reason_code, o.reason_text)}</p>}
                 <OrderExpand qd={qd(o.symbol)} pd={pd(o.symbol)} o={o} onOpen={(f) => nav(`/trade/${f}`)} compact />
-                {o.status === 'open' && <button className="btn-danger h-10 w-full" onClick={() => cancel.mutate(o.id)}>Cancel order</button>}</li>))}</ul>
+                {o.type === 'LIMIT' && (o.status === 'open' || o.status === 'partly_filled') && <button className="btn-danger h-10 w-full" onClick={() => cancel.mutate(o.id)}>Cancel order</button>}</li>))}</ul>
             {q.hasNextPage && <div className="border-t border-line p-3 text-center"><button className="btn-ghost h-9" onClick={() => q.fetchNextPage()}>Load more</button></div>}
           </>)}
       </div>
@@ -64,10 +64,11 @@ export function Holdings() {
   return (
     <div>
       <PageHead title="Holdings" sub="What you currently own in the simulation." />
-      {data && data.items.length > 0 && (
-        <div className="mb-4 grid gap-3 sm:grid-cols-2">
+      {data && (
+        <div className="mb-4 grid gap-3 sm:grid-cols-3">
           <div className="card p-4"><p className="label">Current value</p><p className="num mt-1 text-2xl font-bold">{money(data.total_value)} <span className="text-sm text-muted">VUSD</span></p></div>
-          <div className="card p-4"><p className="label">Total P&L</p><p className={clsx('num mt-1 text-2xl font-bold', tone(data.total_pnl))}>{money(data.total_pnl, true)}</p></div>
+          <div className="card p-4"><p className="label">Unrealised P&L</p><p className={clsx('num mt-1 text-2xl font-bold', tone(data.total_pnl))}>{money(data.total_pnl, true)}</p></div>
+          <div className="card p-4"><p className="label">Realised P&L before fees</p><p className="num mt-1 text-2xl font-bold">{data.realised_before_fees ? money(data.realised_before_fees, true) : '—'}</p></div>
         </div>)}
       <div className="card overflow-hidden">
         {isLoading ? <TableSkel /> : error ? <ErrorState error={error} retry={refetch} /> : !data?.items.length ? <Empty icon={<Briefcase size={26} />} title="You do not hold anything" body="Buy something from the watchlist and it will show up here." action={<Link to="/markets" className="btn-primary h-10">Go to markets</Link>} /> : (

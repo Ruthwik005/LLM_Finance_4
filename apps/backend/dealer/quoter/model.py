@@ -87,7 +87,7 @@ class ModelHolder:
     def load(self, model_id: str) -> tuple[bool, str]:
         """Blocking (imports torch, reads weights): call from a worker thread / startup, never from the event loop."""
         _ensure_path()
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", model_id or ""):
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", model_id or ""):
             self.load_error = "invalid model id"
             return False, self.load_error
         d = settings.models_dir / model_id
@@ -104,13 +104,10 @@ class ModelHolder:
         except Exception as e:  # noqa: BLE001
             self.load_error = f"load_quoter failed: {e}"
             return False, self.load_error
-        trained = None
-        try:
-            vs = (json.loads((d / "model_card.json").read_text()).get("data") or {}).get("symbol")
-            if vs:
-                trained = {k for k, v in INSTRUMENTS.items() if v.venue_symbol == vs or k == vs} or None
-        except Exception:  # noqa: BLE001
-            trained = None
+        vs = next(iter(qs.values())).card["data"]["symbol"]
+        trained = {k for k, v in INSTRUMENTS.items() if v.venue_symbol == vs or k == vs}
+        if not trained:
+            return False, "Unknown model instrument"
         with self._lock:
             self.trained_for = trained
             self.quoters, self.model_id, self.load_error = qs, model_id, None
@@ -165,6 +162,8 @@ class ModelHolder:
                 v = float(out[k])
                 if not math.isfinite(v):
                     return f"non-finite {k}"
+            if out.get("degraded") or len(out["private"]) != 6 or not all(math.isfinite(v) for v in out["private"]):
+                return "invalid policy state"
             sig = out.get("signals")
             if sig is not None:
                 clean = {}
@@ -175,6 +174,8 @@ class ModelHolder:
                             clean[str(hz)] = vals
                 except Exception:  # noqa: BLE001
                     clean = {}
+                if len(clean) != 4 or any(abs(sum(p.values())-1) > 1e-4 for p in clean.values()):
+                    return "invalid signal probabilities"
                 if clean:
                     out["signals"] = clean
                 else:

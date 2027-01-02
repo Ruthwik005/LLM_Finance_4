@@ -1,8 +1,10 @@
 # Quoteo — AI market-maker trading simulator
 
-A broker-style web app (in the spirit of Zerodha / Groww, with its own brand) where traders buy and sell with **virtual money**. Instead of an exchange, every order is filled by an **AI market maker** that posts two bid and two ask prices, keeps an inventory and a budget, and earns the spread. An admin control room shows inventory, profit and loss, risk limits, model versions, and a plain-language explanation of every transaction.
+See [the operating guide](docs/MARKET_DATA.md) for live data, replay, model compatibility and verification.
 
-> **Simulation only.** Virtual money, replayed historical or synthetic data, no real exchange or broker connection. Nothing here is investment advice. The spread is not guaranteed profit: price moves on held inventory can outweigh it.
+A broker-style web app (in the spirit of Zerodha / Groww, with its own brand) where traders buy and sell with **virtual money**. Instead of an exchange, every order is filled by a **rule-based or AI market maker** that posts two bid and two ask prices, keeps an inventory and a budget, and earns the spread. An admin control room shows inventory, profit and loss, risk limits, model versions, and a plain-language explanation of every transaction.
+
+> **Simulation only.** Virtual money, historical, synthetic or public live data. Orders stay inside Quoteo. Nothing here is investment advice. The spread is not guaranteed profit: price moves on held inventory can outweigh it.
 
 Based on the IMM paper (Imitative Market Maker, IJCAI 2024), extended with multi-head attention, SAC with behaviour cloning and FinBERT news features.
 

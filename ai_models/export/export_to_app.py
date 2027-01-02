@@ -17,7 +17,7 @@ import zipfile
 from pathlib import Path
 
 from ai_models.quoteo_train import (DEFAULT_PRESET, FEATURE_NAMES, HORIZON_NAMES, PRESETS, REPO_ROOT, build_config, read_json, run_dir,
-                                    set_locations, stable_hash, write_json)
+                                    set_locations, stable_hash, write_json, file_sha256)
 
 
 def add_run_args(ap: argparse.ArgumentParser) -> None:
@@ -112,7 +112,9 @@ def main() -> None:
         metrics["dealer_gate"] = read_json(gate)
     synthetic = bool(feats["synthetic"])
     kind = "smoke" if (synthetic and a.kind != "smoke") else a.kind
-    version = f"{kind}-{stable_hash([a.name, metrics, files])[:8]}"
+    version = f"{kind}-{stable_hash([a.name, [file_sha256(out / f) for f in files]])}"
+    serving_cfg["version"] = version
+    write_json(out / "serving_config.json", serving_cfg)
     nc = cfg["news"]
     news_on = bool(nc["enabled"]) and bool(use_news)
     news_info = {"enabled": news_on, "scope": (nc.get("scope", "market_wide") if news_on else "none"),
@@ -128,6 +130,7 @@ def main() -> None:
             "algo": algo, "encoder_kind": cfg["encoder"]["kind"] if not a.rule_only else None, "mode": pol_meta.get("mode"),
             "disclaimer": ("SMOKE MODEL trained on SYNTHETIC data to exercise the pipeline. It has no market value and must not be used as evidence."
                            if synthetic else "Research model. Simulation only. Past replay performance does not predict anything live.")}
+    card["sha256"] = {f: file_sha256(out / f) for f in files}
     write_json(out / "model_card.json", card)
     print("exported ->", out)
     if not a.skip_selfcheck:
@@ -135,7 +138,8 @@ def main() -> None:
         sc = check(str(out), cfg, 300)
         print("self-check:", sc)
         card["metrics"]["serving"] = {k: sc[k] for k in ("latency_ms_p50", "latency_ms_p95", "latency_ms_max", "fallback_rate", "out_of_bounds", "deterministic")}
-        write_json(out / "model_card.json", card)
+        card["sha256"] = {f: file_sha256(out / f) for f in files}
+    write_json(out / "model_card.json", card)
     if a.zip:
         zp = Path(a.out) / f"{a.name}.zip"
         with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:

@@ -25,14 +25,14 @@ from ..config import settings
 from ..db import SessionLocal, init_db, now_ms
 from ..errors import ApiError
 from ..instruments import INSTRUMENTS, SYMBOLS, Instrument
-from ..market.store import FEATURE_NAMES, ReplayStore
+from ..market.store import MarketDataProvider
 from ..models import (Account, Alert, AuditLog, CapitalEvent, EngineEvent, EngineState, Fill, HouseInventory,
                       HouseState, Holding, IdempotencyKey, Order, OrderEvent, PnlSnapshot, Quote, RestockEvent,
                       TradeMarkout, User, Watchlist)
 from ..money import BP, ONE, ZERO, ceil_step, d, floor_step, fs, q8, quant
 from ..quoter.model import ModelHolder
 from ..quoter.rule import RuleQuoter
-from . import ledger
+from . import ledger, telemetry
 
 log = logging.getLogger("dealer.engine")
 
@@ -93,7 +93,7 @@ class SymState:
     last_row: tuple | None = None
 
 
-def default_limits(store: ReplayStore) -> dict:
+def default_limits(store: MarketDataProvider) -> dict:
     sess = store.sessions[0]
     mx, mn, moq = {}, {}, {}
     for sym, inst in INSTRUMENTS.items():
@@ -117,11 +117,12 @@ def _dumps(x):
 
 
 class Engine:
-    def __init__(self, store: ReplayStore, holder: ModelHolder | None = None, hub=None):
+    def __init__(self, store: MarketDataProvider, holder: ModelHolder | None = None, hub=None):
         self.store = store
+        self.await_open = store.streaming
         self.holder = holder or ModelHolder()
         self.hub = hub
-        self.rule = RuleQuoter("ltiic")
+        self.rule = RuleQuoter(settings.rule)
         self.foic = RuleQuoter("foic")
         self.sym: dict[str, SymState] = {s: SymState() for s in SYMBOLS}
         self.cmds: deque = deque()
@@ -134,6 +135,9 @@ class Engine:
         self.fallback_count = 0
         self.last_fallback_reason: str | None = None
         self.meters = {"data_age_ms": 0, "inference_ms": 0.0, "step_ms": 0.0}
+        from .newsfeat import load_btc_news
+        self.btc_news = load_btc_news(os.getenv("BTC_NEWS_PATH"))
+        self.feed_id = None
         self.ready = False
         self.task: asyncio.Task | None = None
         self.last_ledger_check = 0.0
@@ -160,12 +164,18 @@ class Engine:
         return INSTRUMENTS[sym]
 
     def display_ts(self) -> int:
-        return self.store.display_ts(self.es["session_no"], self.es["idx"])
+        return self.hist_ts()
 
     def hist_ts(self) -> int:
         return self.store.hist_ts(self.sess, self.es["idx"])
 
+    def feed_ok(self):
+        health = self.store.health()
+        return health["healthy"] and health.get("age_ms", 0) <= int(self.limits["stale_data_ms"])
+
     def market_status(self) -> str:
+        if not self.feed_ok():
+            return "halted"
         if self.es["kill_switch"] or self.es["risk_halt"]:
             return "halted"
         if self.es["status"] != "running":
@@ -207,7 +217,7 @@ class Engine:
         r.acc_json = {**{k: str(self.acc[k]) for k in ("spread", "inv_effect", "fees", "restock_cost", "opening_cost",
                                                         "seam", "deposits")},
                       "last_mid": {k: str(v) for k, v in self.acc["last_mid"].items()}}
-        r.session_open_json = dict(self.session_open)
+        r.session_open_json = dict(self.session_open, source=self.store.health()["mode"], await_open=self.await_open)
         r.limits_json = dict(self.limits)
         r.versions_json = {k: v.version for k, v in self.sym.items()}
         r.updated_ms = now_ms()
@@ -249,6 +259,12 @@ class Engine:
                 self._load_state(s)
                 self.es["status"] = "running" if settings.autoplay else "paused"
                 self.es["speed"] = self.es["speed"] or settings.default_speed
+                changed = self.session_open.get("source", "replay") != self.store.health()["mode"]
+                if changed:
+                    self._switch_session(s, 0, "source changed", restart=True)
+                if self.store.streaming:
+                    self.await_open = changed or self.session_open.get("await_open", True)
+                    self.es.update(idx=0, speed=1, status="running", session_order=[0])
                 # session indexes may reference sessions that no longer exist (data changed)
                 if any(i >= len(self.store.sessions) for i in self.es["session_order"]) or not self.es["session_order"]:
                     self.es["session_order"] = list(range(len(self.store.sessions)))
@@ -283,8 +299,8 @@ class Engine:
             s.add(HouseInventory(symbol=sym, qty=ZERO, value=ZERO))
         s.add(HouseState(id=1, cash=ZERO))
         s.add(EngineState(id=1, run_id=1, run_seed=settings.replay_seed, session_order=order, session_no=0,
-                          idx=self.store.preroll, speed=settings.default_speed,
-                          status="running" if settings.autoplay else "paused", quoter_mode="rule",
+                          idx=self.store.preroll, speed=1 if self.store.streaming else settings.default_speed,
+                          status="running" if settings.autoplay or self.store.streaming else "paused", quoter_mode="rule",
                           kill_switch=False, news_on=True, engine_seq=0, acc_json={}, limits_json=lim,
                           versions_json={}, session_open_json={}, updated_ms=now_ms()))
         s.flush()
@@ -414,10 +430,10 @@ class Engine:
     # ------------------------------------------------------------------ quoting
     def news_cfg(self) -> dict:
         """News block of the ACTIVE model card (scope none / disabled for the rule quoter or older cards)."""
-        from ..quoter.model import card_news
-        if self.es["quoter_mode"] == "model" and self.es["active_model"]:
-            return card_news(self.es["active_model"])
-        return card_news(None)
+        from ..quoter.model import norm_news
+        if self.es["quoter_mode"] == "model" and self.holder.loaded:
+            return norm_news(self.holder.quoter.card)
+        return norm_news({})
 
     def news_status(self) -> dict:
         c = self.news_cfg()
@@ -431,6 +447,10 @@ class Engine:
         nc = self.news_cfg()
         if not self.es["news_on"] or not nc["enabled"]:
             return {**ZERO, "news_on": 0}
+        if not self.store.synthetic:
+            matched = sym == "BTC" and nc["scope"] == "matched" and nc["backend"] == "finbert"
+            visible = self.btc_news if matched else []
+            return {**step_features(self.hist_ts(), visible, delay_ms=0), "news_on": 1}
         key = (self.sess.label, self.es["session_no"], nc["scope"])
         if getattr(self, "_news_key", None) != key:           # market-wide: all symbols feed ONE stream (as in training)
             self._news_ev = {}
@@ -450,7 +470,8 @@ class Engine:
         cap = d(settings.capital0)
         hs_cash = self._house_cash()
         nf = self._news_for(sym)
-        st = {"mid": float(rd["mid"]), "spread_bp": float(f[0]), "imbalance": float(f[1]),
+        st = {"top_depth_units": float((rd["bq"] + rd["aq"]) / self.inst(sym).base_size),
+              "mid": float(rd["mid"]), "spread_bp": float(f[0]), "imbalance": float(f[1]),
               "micro_minus_mid_bp": float(f[2]), "ret_10s_bp": float(f[3]), "ret_1m_bp": float(f[4]),
               "ret_5m_bp": float(f[5]), "vol_1m_bp": float(f[6]), "flow_imbalance_10s": float(f[7]),
               "inventory_norm": float(inv / zmax) if zmax > 0 else 0.0,
@@ -459,7 +480,17 @@ class Engine:
         if why:
             st["degraded"] = why
         elif window:
-            names, win = self.store.model_window(self.sess, sym, i, 120)
+            import numpy as np
+            length = self.holder.quoters[sym].L
+            names, win = self.store.model_window(self.sess, sym, i, length)
+            if len(win) != length or not np.isfinite(win).all():
+                st["degraded"] = "warming up after start or gap"
+                return st
+            st["ts_ms"] = self.hist_ts()
+            st["window_ts_ms"] = list(range(self.hist_ts() - (length-1)*500, self.hist_ts()+1, 500))
+            prev = self.sym[sym].live
+            st["previous_quote"] = (prev.model_info.get("private", [0.0]*6) if prev and
+                                    prev.model_info.get("version") == self.holder.version else [0.0]*6)
             st["window"] = win.tolist()
             st["feature_names"] = names
         return st
@@ -481,7 +512,9 @@ class Engine:
         wall = now_ms()
         adj: list[str] = []
         halted, halt_reason = False, None
-        if self.es["kill_switch"]:
+        if not self.feed_ok():
+            halted, halt_reason = True, "stale or disconnected feed"
+        elif self.es["kill_switch"]:
             halted, halt_reason = True, "kill switch"
         elif self.es["risk_halt"]:
             halted, halt_reason = True, self.es["risk_halt"]
@@ -506,7 +539,7 @@ class Engine:
                     out = res["out"]
                     mode = "model"
                     signals = out.get("signals")
-                    model_info = {"mode": "model", "version": self.holder.version, "latency_ms": res.get("ms", 0),
+                    model_info = {"mode": "model", "private": out["private"], "version": self.holder.version, "latency_ms": res.get("ms", 0),
                                   "fallback_reason": None}
                 else:
                     reason = res.get("error", "unknown")
@@ -524,9 +557,16 @@ class Engine:
             _nc = self.news_cfg()
             _on = bool(_nc["enabled"] and self.es["news_on"])
             model_info["news"] = {"on": _on, "scope": _nc["scope"], "backend": _nc["backend"],
-                                  "has": int(state["has_news"]) if _on else 0, "synthetic": True,
+                                  "has": int(state["has_news"]) if _on else 0, "synthetic": self.store.synthetic,
                                   "vector": {k: state[k] for k in ("news_score", "news_count_30m", "news_mins_since_last", "has_news", "news_max_abs")} if _on else None,
                                   "score": float(state["news_score"]) if _on else None}
+            observed = (model_res or {}).get("inputs", state)
+            model_info.update(input_ms=self.hist_ts(), inventory_norm=observed["inventory_norm"],
+                              cash_norm=observed["cash_norm"], previous_quote=observed.get("previous_quote"),
+                              spread_bp=state["spread_bp"], volatility_bp=state["vol_1m_bp"],
+                              requested_version=self.holder.version if self.es["quoter_mode"] == "model" else self.rule.version,
+                              name=getattr(self.holder.quoter, "name", None) if self.es["quoter_mode"] == "model" else self.rule.name,
+                              schema_hash=getattr(self.holder.quoter, "schema_hash", None) if mode == "model" else None)
             self.meters["inference_ms"] = float(model_info.get("latency_ms") or 0)
         valid_until = wall + int(min(2 * STEP_S * 1000 / max(1, self.es["speed"]), QUOTE_MAX_AGE_MS))
         bids: list[Level] = []
@@ -634,6 +674,7 @@ class Engine:
         rec.hash = self._qhash(rec, False)
         live = ss.live
         if live is not None and live.hash and self._qhash(live, True) == rec.hash and live.mid == rec.mid:
+            live.hist_ts = rec.hist_ts
             live.valid_until = rec.valid_until
             live.market, live.raw, live.adjustments = rec.market, rec.raw, rec.adjustments
             live.signals, live.model_info, live.idx = rec.signals, rec.model_info, rec.idx
@@ -673,16 +714,18 @@ class Engine:
             ss = self.sym[sym]
             self.decision_log[sym] = {"raw": rec.raw, "adjustments": rec.adjustments, "signals": rec.signals,
                                       "model": rec.model_info, "market": rec.market}
+            if self.feed_id and not first and has and not rec.halted:
+                telemetry.decision(s, self, rec)
             if rec.halted and rec.halt_reason and rec.halt_reason.startswith("stale"):
                 self._alert(s, "warn", f"stale_data_{sym}", f"{sym}: {rec.halt_reason}; quotes withdrawn")
 
     async def _gather_model(self) -> dict:
-        if self.es["quoter_mode"] != "model":
+        if not self.feed_ok() or self.es["kill_switch"] or self.es["risk_halt"] or self.es["quoter_mode"] != "model":
             return {}
         res: dict[str, dict] = {}
         if not self.holder.loaded:
             return {sym: {"error": "model not loaded"} for sym in SYMBOLS}
-        futs = {}
+        futs, inputs = {}, {}
         next_idx = self.es["idx"] + 1
         sess = self.sess
         if next_idx >= sess.n:
@@ -705,6 +748,7 @@ class Engine:
                 if st.get("degraded"):          # no training-parity feature window: never feed the model a reduced/mean-filled one
                     res[sym] = {"error": f"feature window degraded: {st['degraded']}", "ms": 0.0}
                     continue
+                inputs[sym] = {key: st[key] for key in ("inventory_norm", "cash_norm", "ts_ms", "previous_quote")}
                 futs[sym] = asyncio.wrap_future(self.holder.submit(sym, st))
         finally:
             self.es["idx"] = saved
@@ -721,7 +765,7 @@ class Engine:
             try:
                 out, call_ms = f.result()
                 bad = self.holder.validate(out)
-                res[sym] = {"error": bad, "ms": call_ms} if bad else {"out": out, "ms": call_ms}
+                res[sym] = {"error": bad, "ms": call_ms} if bad else {"out": out, "ms": call_ms, "inputs": inputs[sym]}
             except Exception as e:  # noqa: BLE001
                 res[sym] = {"error": f"model error: {e}", "ms": ms}
         return res
@@ -734,7 +778,7 @@ class Engine:
         sess = self.sess
         st["idx"] += 1
         rolled = False
-        if st["idx"] >= sess.n - 1:
+        if not self.store.streaming and st["idx"] >= sess.n - 1:
             self._switch_session(s, st["session_no"] + 1, "session end")
             rolled = True
             sess = self.sess
@@ -781,7 +825,7 @@ class Engine:
         # resting limit orders (before any market order queued after this step)
         self._match_resting(s)
         # periodic snapshots / checks
-        if st["idx"] % 120 == 0:
+        if (self.hist_ts() // 500 if self.store.streaming else st["idx"]) % 120 == 0:
             self._snapshot(s)
         self._save_state(s)
         self.meters["step_ms"] = (time.perf_counter() - t0) * 1000
@@ -820,7 +864,7 @@ class Engine:
         st = self.es
         # 1. expire open limit orders (day orders) / cancel on restart
         n = 0
-        for o in s.execute(select(Order).where(Order.status.in_(ACTIVE))).scalars():
+        for o in s.execute(select(Order).where(Order.type == "LIMIT", Order.status.in_(ACTIVE))).scalars():
             self._close_order(s, o, "cancelled" if restart else "expired",
                               "REPLAY_RESTART" if restart else "SESSION_END",
                               "Replay restarted" if restart else "Day order expired at session end")
@@ -828,7 +872,7 @@ class Engine:
         # 2. reposition
         if restart:
             st["run_id"] += 1
-            st["run_seed"] += 1
+            st["run_seed"] = settings.replay_seed
             st["session_order"] = self._perm(st["run_seed"])
             st["session_no"] = 0
         else:
@@ -841,6 +885,21 @@ class Engine:
             m.final = True
         if self.holder is not None:
             self.holder.reset()           # per-instrument rolling model state must not leak across days/runs
+        self._rebase(s)
+        if self.feed_id:
+            telemetry.begin(s, self)
+        for sym in SYMBOLS:
+            ss = self.sym[sym]
+            if ss.live:
+                ss.live.superseded_wall = now_ms()
+        self._event(s, "RESTART" if restart else "SESSION_CLOSE", {"reason": reason, "run": st["run_id"],
+                                                                      "session_no": st["session_no"], "expired": n})
+        self._alert(s, "info", "session", f"New session: {self.session_label()} (opening gap excluded from P&L)", dedupe_s=0)
+        self.out.append(("market", "clock", self.clock_dict()))
+        self.out.append(("market", "resync", {}))
+
+    def _rebase(self, s):
+        st = self.es
         # 3. rebase cost basis to the new opening mid (SESSION_CLOSE journal); seam excluded from P&L
         sess = self.sess
         for sym in SYMBOLS:
@@ -872,16 +931,16 @@ class Engine:
         self.session_open = {"equity": str(self._equity(s)), "deposits": str(self.acc["deposits"])}
         if st["risk_halt"] and "daily loss" in st["risk_halt"]:
             st["risk_halt"] = None
-        for sym in SYMBOLS:
-            ss = self.sym[sym]
-            if ss.live:
-                ss.live.superseded_wall = now_ms()
-        self._event(s, "RESTART" if restart else "SESSION_CLOSE", {"reason": reason, "run": st["run_id"],
-                                                                      "session_no": st["session_no"], "expired": n})
-        self._alert(s, "info", "session", f"{'Replay restarted (run %d)' % st['run_id'] if restart else 'New session'}: "
-                    f"{self.session_label()} (overnight gap excluded from P&L)", dedupe_s=0)
-        self.out.append(("market", "clock", self.clock_dict()))
-        self.out.append(("market", "resync", {}))
+
+    def cmd_source(self, s, admin, store, reason):
+        old = self.store
+        self.store = store
+        self.await_open = store.streaming
+        self.es.update(status="running", speed=1)
+        self._switch_session(s, 0, "source changed", restart=True)
+        self._audit(s, admin, "market_source", "engine", old.health(), store.health(), reason)
+        self._rebuild_now(s)
+        return old
 
     def session_label(self) -> str:
         return f"Day {self.es['session_no'] + 1} (run {self.es['run_id']})"
@@ -889,8 +948,12 @@ class Engine:
     def clock_dict(self) -> dict:
         ms = self.market_status()
         status = "halted" if ms == "halted" else ("paused" if self.es["status"] != "running" else "running")
-        return {"display_ts_ms": self.display_ts(), "session_label": self.session_label(), "status": status,
-                "speed": self.es["speed"], "market_open": True,
+        health = self.store.health()
+        if not self.store.streaming and not any(self._rows().values()):
+            health.update(status="gap", healthy=False, synchronised=False)
+        return {"feed": {**health, "healthy": health["healthy"] and self.feed_ok()},
+                "market_ts_ms": self.hist_ts() or None, "display_ts_ms": self.display_ts(), "session_label": self.session_label(), "status": status,
+                "speed": self.es["speed"], "market_open": ms == "open",
                 "data_source": self.store.source_label}
 
     # ------------------------------------------------------------------ markouts
@@ -981,7 +1044,7 @@ class Engine:
         if self.es["status"] != "running":
             raise ApiError("MARKET_PAUSED", "The market is paused")
         rec = self.sym[sym].live
-        if rec is None or rec.halted:
+        if not self.feed_ok() or rec is None or rec.halted:
             raise ApiError("MARKET_UNAVAILABLE", "No live quote is available right now")
         return rec
 
@@ -1035,7 +1098,7 @@ class Engine:
             blocking = "MARKET_HALTED"
         elif self.es["status"] != "running":
             blocking = "MARKET_PAUSED"
-        elif rec.halted:
+        elif rec.halted or not self.feed_ok():
             blocking = "MARKET_UNAVAILABLE"
         if qty <= 0:
             blocking = blocking or "INVALID_QTY"
@@ -1236,6 +1299,8 @@ class Engine:
         fee_f = self.L("user_fee_bp") / BP
         filled_any = ZERO
         for li, lv in enumerate(levels):
+            if not self.feed_ok():
+                raise ApiError("MARKET_UNAVAILABLE", "Data expired during execution")
             if left <= 0:
                 break
             if side == "BUY" and cap is not None and lv.price > cap:
@@ -1340,6 +1405,7 @@ class Engine:
         if inv.qty < 0 or hs.cash < 0 or a.cash < 0 or h.qty < 0:
             raise ApiError("NO_LIQUIDITY", "negative balance prevented")
         lv.remaining -= q
+        self._hq[sym], self._hcash = inv.qty, hs.cash
         self._persist_quote(s, rec)
         f = Fill(order_id=o.id, user_id=uid, symbol=sym, side=side, level=level_no, qty=q, price=price, fee=fee,
                  mid_at_fill=mid, spread_earned=spread, quote_version=rec.version, quote_id=rec.qid,
@@ -1400,7 +1466,7 @@ class Engine:
         rec.qid = q.id
 
     def _match_resting(self, s: Session) -> None:
-        if self.es["kill_switch"] or self.es["risk_halt"]:
+        if not self.feed_ok() or self.es["kill_switch"] or self.es["risk_halt"]:
             return
         orders = s.execute(select(Order).where(Order.status.in_(ACTIVE), Order.type == "LIMIT")
                            .order_by(Order.engine_seq)).scalars().all()
@@ -1426,7 +1492,7 @@ class Engine:
         o = s.get(Order, oid)
         if o is None or o.user_id != uid:
             raise ApiError("NOT_FOUND", "Order not found")
-        if o.status not in ACTIVE:
+        if o.type != "LIMIT" or o.status not in ACTIVE:
             raise ApiError("ORDER_NOT_CANCELLABLE", f"Order is {o.status}")
         self._close_order(s, o, "cancelled" if o.filled_qty == 0 else "cancelled", "USER_CANCELLED",
                           "Cancelled by you")
@@ -1458,7 +1524,7 @@ class Engine:
         recent = [t for t in (u.resets_json or []) if wall - t < 86_400_000]
         if enforce_limit and len(recent) >= 3:
             raise ApiError("RATE_LIMITED", "Funds reset limit reached (3 per day)", headers={"Retry-After": "3600"})
-        for o in s.execute(select(Order).where(Order.user_id == uid, Order.status.in_(ACTIVE))).scalars():
+        for o in s.execute(select(Order).where(Order.user_id == uid, Order.type == "LIMIT", Order.status.in_(ACTIVE))).scalars():
             self._close_order(s, o, "cancelled", "FUNDS_RESET", "Cancelled by funds reset")
         a = s.get(Account, uid)
         entries: list[tuple[str, Decimal, Decimal]] = []
@@ -1514,6 +1580,8 @@ class Engine:
         return {"id": ev.id, "cash": fs(hs.cash, 2)}
 
     def cmd_restock(self, s: Session, admin: str, sym: str, qty: Decimal, destock: bool) -> dict:
+        if not self.feed_ok() or self.es["kill_switch"]:
+            raise ApiError("MARKET_UNAVAILABLE", "Restocking unavailable")
         row = self._rowd(sym, self.store.row(self.sess, sym, self.es["idx"])) if self.store.row(self.sess, sym, self.es["idx"]) else None
         if row is None:
             raise ApiError("MARKET_UNAVAILABLE", "No market data for this instrument")
@@ -1603,6 +1671,8 @@ class Engine:
             raise ApiError("VALIDATION_ERROR", f"limit '{k}' must be a non-negative number")
 
     def cmd_replay(self, s: Session, admin: str, action: str, speed: int | None, reset_users: bool = False) -> dict:
+        if self.store.streaming:
+            raise ApiError("VALIDATION_ERROR", "Replay controls unavailable on a live stream")
         """restart = a NEW RUN (run_id+1, new seeded day order, open orders cancelled, cost bases rebased with the seam
         excluded from P&L). Balances are KEPT by default (user cash/holdings, house cash/inventory/P&L continue);
         reset_users=true additionally re-funds every trader to their starting funds in the same transaction."""
@@ -1648,9 +1718,12 @@ class Engine:
         self._audit(s, admin, "news_toggle", "engine", None, {"on": on})
         return {"news_on": on}
 
-    def cmd_activate_model(self, s: Session, admin: str, model_id: str) -> dict:
+    def cmd_activate_model(self, s: Session, admin: str, model_id: str, prepared=None) -> dict:
+        if prepared is not None:
+            self.holder = prepared
         if model_id == "rule":
-            self.holder.unload()
+            if prepared is None:
+                self.holder.unload()
             self.es["active_model"] = None
             self.es["quoter_mode"] = "rule"
         else:
@@ -1694,6 +1767,7 @@ class Engine:
 
     def run_cmd(self, fn, *args, **kw):
         """Execute one command in a single transaction (also usable synchronously from scripts)."""
+        previous = self.store, self.await_open, self.feed_id, self.holder
         snap = {}
         for sym in SYMBOLS:
             ss = self.sym[sym]
@@ -1714,9 +1788,12 @@ class Engine:
             if self.es.get("seq") is not None and fn.__name__ != "_ledger_check":
                 self._save_state(s)
             s.commit()
+            if self.holder is not previous[3]:
+                previous[3].pool.shutdown(wait=False, cancel_futures=True)
         except BaseException:
             s.rollback()
             ledger.clear_cache()
+            self.store, self.await_open, self.feed_id, self.holder = previous
             self.acc, self.es, self.limits, self.session_open = acc_snap, es_snap, lim_snap, so_snap
             self.pending_markouts = pend
             for sym in SYMBOLS:      # undo in-memory quote state (the DB transaction is gone)
@@ -1762,9 +1839,31 @@ class Engine:
             if not fut.done():
                 fut.set_exception(e)
 
+    def _open_feed(self, s):
+        self.es["idx"] = 0
+        self.await_open = False
+        self._rebase(s)
+        self._rebuild_now(s)
+        self.out.append(("market", "resync", {}))
+
+    async def advance(self):
+        if self.store.streaming and self.store.synced and not self.feed_ok():
+            self.store.invalidate("observation expired")
+        if self.store.prepare(self):
+            if self.await_open:
+                self.run_cmd(self._open_feed)
+                return
+            results = await self._gather_model()
+            if self.feed_ok():
+                self.run_cmd(self.step_sync, results)
+                return
+        if not self.feed_ok() and any(ss.live and not ss.live.halted for ss in self.sym.values()):
+            self.run_cmd(self._rebuild_now)
+
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
-        next_step = loop.time()
+        next_step = next_health = loop.time()
+        last_status = None
         while not self._stop:
             now = loop.time()
             running = self.es["status"] == "running"
@@ -1780,15 +1879,24 @@ class Engine:
             now = loop.time()
             if self.es["status"] == "running" and now >= next_step:
                 try:
-                    mr = await self._gather_model()
-                    self.run_cmd(self.step_sync, mr)
+                    await self.advance()
                 except Exception:  # noqa: BLE001
                     log.exception("step failed")
-                next_step += STEP_S / max(1, self.es["speed"])
+                    if self.store.streaming:
+                        self.store.invalidate("step failure")
+                next_step += .05 if self.store.streaming else STEP_S / max(1, self.es["speed"])
                 if next_step < loop.time() - 1.0:
                     next_step = loop.time()
             elif self.es["status"] != "running":
                 next_step = loop.time()
+            status = self.store.health()["status"], self.feed_ok()
+            if status != last_status or now >= next_health:
+                try:
+                    self.run_cmd(telemetry.health, self)
+                    last_status = status
+                except Exception:
+                    log.exception("health persistence failed")
+                next_health = now + 5
             if time.monotonic() - self.last_ledger_check > 60:
                 self.last_ledger_check = time.monotonic()
                 try:
@@ -1807,11 +1915,14 @@ class Engine:
         self._save_state(s)
 
     def start(self) -> None:
+        self.run_cmd(telemetry.begin, self)
+        self.store.start()
         self.wake = asyncio.Event()
         self.task = asyncio.get_running_loop().create_task(self.run())
 
     async def stop(self) -> None:
         self._stop = True
+        await self.store.stop()
         if self.wake:
             self.wake.set()
         if self.task:
@@ -1819,6 +1930,9 @@ class Engine:
                 await asyncio.wait_for(self.task, 3)
             except Exception:  # noqa: BLE001
                 self.task.cancel()
+        if self.feed_id:
+            self.run_cmd(telemetry.close, self)
+        self.holder.pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _has_loop() -> bool:

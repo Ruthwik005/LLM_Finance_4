@@ -1,5 +1,7 @@
 # ai_models - training (one file) and the model-to-app connection
 
+See [the operating guide](../docs/MARKET_DATA.md) for live data, replay, model compatibility and verification.
+
 There is exactly **one training file: `ai_models/quoteo_train.py`**. It holds all data download/conversion, features, LightGBM signals, FinBERT news scoring, the market encoder, SAC+BC / TD3+BC policies, the experiment ladder, the fee sweep and the evaluation code. Its header comment lists every stage, flag and time estimate.
 
 Folder layout: `quoteo_train.py`, `serving/`, `export/`, `colab/` (notebook), `requirements.txt`, `README.md`, `DATASETS.md`. `serving/` and `export/` are the ONLY other code; they connect a trained model to the app:
@@ -60,10 +62,10 @@ python -m ai_models.export.export_to_app --preset bybit_3day --storage ~/quoteo_
 # [terminal, repo root] check the exported folder loads and predicts
 python -m ai_models.serving.selfcheck --model-dir artifacts/models/quoteo-btc-v1 --synthetic-state   # or --preset/--storage to replay real test rows
 ```
-The backend does `from ai_models.serving import load_quoter` and calls `predict(state)`; on import/load failure, an exception, or more than `model_timeout_ms` it falls back to the rule quoter. Activate the model in the admin Model Centre (`GET /api/admin/models`, `POST /api/admin/models/{id}/activate`). Smoke models are tagged `smoke` + `synthetic`. Serving keeps real values for only 8 scalar features unless the backend sends a `window` of recent rows; without it quotes are plausible, not equivalent to training. Passing the dealer gate is necessary, not sufficient; if it fails, ship the rule quoter and keep the model as a research result.
+The backend does `from ai_models.serving import load_quoter` and calls `predict(state)`; on import/load failure, an exception, or more than `model_timeout_ms` it falls back to the rule quoter. Activate the model in the admin Model Centre (`GET /api/admin/models`, `POST /api/admin/models/{id}/activate`). Smoke models are tagged `smoke` + `synthetic`. Serving requires the complete ordered window and timestamps. Re-export legacy checkpoints before activation. Passing the dealer gate is necessary, not sufficient; if it fails, ship the rule quoter and keep the model as a research result.
 
 ## 8. Known gaps (honest)
 * Real-data result: no tradable edge (see the honesty box). On synthetic data the learned policy halves drawdown but does not beat the tuned LTIIC on mean P&L.
-* Fills: `snapshot_approx` is optimistic (ignores queue position); `conservative` is the realistic floor.
+* Fills: `snapshot_approx` is optimistic (ignores queue position); `conservative` and `queue_aware` are alternative approximations.
 * Labels use fixed train thresholds, so a volatility regime change shifts class balance. Avellaneda-Stoikov, Optuna sweeps and the 5-seed protocol are not automated. TD3+BC is untuned.
 * Export takes its config from the presets embedded in `quoteo_train.py` (`--preset`, `--config`, `--set`, same as training); there are no YAML config files.

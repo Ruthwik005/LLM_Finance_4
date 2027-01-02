@@ -19,7 +19,7 @@ export default function Markets() {
       </div>
       {!hide && (
         <div className="relative overflow-hidden rounded-2xl border border-brand/30 bg-gradient-to-r from-brand/15 via-brand2/10 to-transparent p-4 pr-12">
-          <div className="flex gap-3"><Info size={20} className="mt-0.5 shrink-0 text-brand" /><p className="text-sm"><b>How this works.</b> Prices are a replay of past data and our dealer is an AI. The spread (the gap between buy and sell prices) is our fee for taking the other side. <button onClick={() => setTour(true)} className="font-semibold text-brand hover:underline">Take the 30-second tour →</button></p></div>
+          <div className="flex gap-3"><Info size={20} className="mt-0.5 shrink-0 text-brand" /><p className="text-sm"><b>How this works.</b> The simulated dealer quotes buy and sell prices around the reference market. The gap between the two is the spread. <button onClick={() => setTour(true)} className="font-semibold text-brand hover:underline">Take the 30-second tour →</button></p></div>
           <button aria-label="Dismiss" className="absolute right-3 top-3 text-muted hover:text-fg" onClick={() => { localStorage.setItem('quoteo-banner', '1'); setHide(true) }}><X size={16} /></button>
         </div>
       )}
@@ -41,7 +41,7 @@ export default function Markets() {
           <h2 className="font-bold">Quick guide</h2>
           {[[MousePointerClick, 'Pick a price level', 'Click a buy or sell level in "Our prices" to prefill the ticket.'], [Gauge, 'Set a tolerance', 'Market orders only fill within the worst price you accept.'], [Timer, 'Mind the ring', 'The review dialog shows how long a quoted price stays valid.']].map(([I, t, d]: any) => (
             <div key={t} className="flex gap-3"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-brand/12 text-brand"><I size={17} /></span><div><p className="text-sm font-semibold">{t}</p><p className="text-xs text-muted">{d}</p></div></div>))}
-          <p className="text-[11px] text-faint border-t border-line pt-3">Change % compares the last replayed trade with the session open, not with our quote.</p>
+          <p className="text-[11px] text-faint border-t border-line pt-3">Change % compares the last market trade with the session open, not with our quote.</p>
         </aside>
       </div>
     </div>

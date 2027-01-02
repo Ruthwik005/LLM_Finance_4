@@ -299,3 +299,39 @@ class EngineEvent(Base):
     kind: Mapped[str] = mapped_column(String(24))
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     wall_ms: Mapped[int] = mapped_column(BigInteger)
+
+
+class MarketDataSession(Base):
+    __tablename__ = "market_data_sessions"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    source: Mapped[str] = mapped_column(String(80))
+    mode: Mapped[str] = mapped_column(String(16))
+    symbol: Mapped[str] = mapped_column(String(64))
+    start_ms: Mapped[int] = mapped_column(BigInteger)
+    end_ms: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(40))
+
+
+class MarketDataHealth(Base):
+    __tablename__ = "market_data_health"
+    session_id: Mapped[str] = mapped_column(ForeignKey("market_data_sessions.id"), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(64))
+    updated_ms: Mapped[int] = mapped_column(BigInteger)
+    age_ms: Mapped[int] = mapped_column(BigInteger)
+    gaps: Mapped[int]
+    reconnects: Mapped[int]
+    healthy: Mapped[bool]
+    details: Mapped[dict] = mapped_column(JSON)
+
+
+class ModelPrediction(Base):
+    __tablename__ = "model_predictions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_id: Mapped[str] = mapped_column(ForeignKey("market_data_sessions.id"), index=True)
+    symbol: Mapped[str] = mapped_column(String(16))
+    ts_ms: Mapped[int] = mapped_column(BigInteger)
+    version: Mapped[str] = mapped_column(String(100))
+    schema_hash: Mapped[str | None] = mapped_column(String(64))
+    prediction: Mapped[dict] = mapped_column(JSON)
+    latency_ms: Mapped[float]
+    fallback: Mapped[bool]

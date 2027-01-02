@@ -27,7 +27,7 @@ export const useMarket = create<MarketState>((set, get) => ({
   pushTick: (s) => {
     const cur = get().ticks[s.symbol]
     const h = (get().hist[s.symbol] ?? []).slice(-119)
-    h.push(parseFloat(s.quote.mid))
+    if (s.quote.mid != null) h.push(parseFloat(s.quote.mid))
     set({ ticks: { ...get().ticks, [s.symbol]: s }, prev: cur ? { ...get().prev, [s.symbol]: cur.ltp } : get().prev, hist: { ...get().hist, [s.symbol]: h }, lastMsg: Date.now() })
   },
   seedHist: (sym, mids) => { const cur = get().hist[sym] ?? []; if (cur.length < 30) set({ hist: { ...get().hist, [sym]: [...mids, ...cur] } }) },

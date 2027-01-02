@@ -26,14 +26,17 @@ def cmd_import_bybit(a) -> None:
 def _engine():
     from .config import settings
     from .engine.core import Engine
-    from .market.store import ReplayStore
-    store = ReplayStore(settings.replay_dir)
+    from .market.provider import provider
+    store = provider()
     eng = Engine(store)
     eng.bootstrap()
     return eng
 
 
 def cmd_seed(a) -> None:
+    from .config import settings
+    if settings.cookie_secure or settings.registration == "closed":
+        raise SystemExit("Demo credentials disabled in secure or closed deployments. Use create-admin.")
     from .security import hash_password
     from .db import SessionLocal
     from .models import User

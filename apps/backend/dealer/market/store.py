@@ -8,6 +8,12 @@ import hashlib
 import json
 import logging
 import re
+import sys
+from ..config import REPO_ROOT
+
+if str(REPO_ROOT) not in sys.path:
+    sys.path.append(str(REPO_ROOT))
+from ai_models.quoteo_train import FEATURE_NAMES as MODEL_NAMES, compute_features
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,8 +25,6 @@ from .demo import PREROLL_STEPS, STEP_MS, make_demo_data
 
 log = logging.getLogger("dealer.store")
 
-DISPLAY_OPEN_MS = int(pd.Timestamp("2025-01-06 09:30:00", tz="UTC").timestamp() * 1000)
-DAY_MS = 86_400_000
 FEATURE_NAMES = ["spread_bp", "imbalance", "micro_minus_mid_bp", "ret_10s_bp", "ret_1m_bp", "ret_5m_bp",
                  "vol_1m_bp", "flow_imbalance_10s"]
 
@@ -62,6 +66,10 @@ def _ret(mid: np.ndarray, k: int) -> np.ndarray:
 
 
 def _build_sym(book: pd.DataFrame, trades: pd.DataFrame | None, t0: int, n: int) -> SymData:
+    times = book["ts_ms"].to_numpy()
+    if (times.dtype.kind != "i" or times[0] <= 0 or np.any(times % STEP_MS)
+            or np.any(np.diff(times) <= 0)):
+        raise ValueError("invalid book timestamps")
     idx = ((book["ts_ms"].to_numpy() - t0) // STEP_MS).astype(int)
     ok = (idx >= 0) & (idx < n)
 
@@ -70,7 +78,21 @@ def _build_sym(book: pd.DataFrame, trades: pd.DataFrame | None, t0: int, n: int)
         a[idx[ok]] = book[col].to_numpy()[ok]
         return a
     bid, ask, bq, aq = grid("bid"), grid("ask"), grid("bid_qty"), grid("ask_qty")
-    extra = {c: grid(c) for c in _EXTRA_COLS if c in book.columns}
+    extra = {c: grid(c) for c in _LVL_COLS if c in book.columns}
+    invalid = ~np.isfinite([bid, ask, bq, aq]).all(axis=0) | (bid <= 0) | (ask <= bid) | (bq <= 0) | (aq <= 0)
+    if "gap_flag" in book:
+        invalid |= grid("gap_flag") != 0
+        if "stale_ms" in book:
+            invalid |= grid("stale_ms") > 0
+        if len(extra) != len(_LVL_COLS):
+            raise ValueError("incomplete book schema")
+        for side, first, sign in (("bid", bid, -1), ("ask", ask, 1)):
+            prev = first
+            for k in range(2, 6):
+                px, qty = extra[f"{side}_px{k}"], extra[f"{side}_qty{k}"]
+                invalid |= ~np.isfinite(px + qty) | (qty <= 0) | (px <= 0) | ((px - prev)*sign <= 0)
+                prev = px
+    bid[invalid] = ask[invalid] = np.nan
     mid = (bid + ask) / 2.0
     if trades is not None and len(trades):
         tt = trades["ts_ms"].to_numpy().astype("int64")
@@ -85,7 +107,7 @@ def _build_sym(book: pd.DataFrame, trades: pd.DataFrame | None, t0: int, n: int)
     cmax = np.fmax.accumulate(np.where(np.isnan(mid), -np.inf, mid))
     cmin = np.fmin.accumulate(np.where(np.isnan(mid), np.inf, mid))
     # features
-    midf = pd.Series(mid).ffill().bfill().to_numpy()
+    midf = pd.Series(mid).ffill().to_numpy()
     spread_bp = np.nan_to_num((ask - bid) / midf * 1e4)
     imb = np.nan_to_num((bq - aq) / np.where((bq + aq) == 0, 1, bq + aq))
     micro = np.nan_to_num(((bid * aq + ask * bq) / np.where((bq + aq) == 0, 1, bq + aq) - midf) / midf * 1e4)
@@ -105,98 +127,34 @@ def _build_sym(book: pd.DataFrame, trades: pd.DataFrame | None, t0: int, n: int)
     else:
         flow10 = np.zeros(n)
     feats = np.column_stack([spread_bp, imb, micro, _ret(midf, 20), _ret(midf, 120), _ret(midf, 600), vol1m, flow10])
-    xf, xnames, why = _train_features(bid, ask, bq, aq, mid, midf, tt, tp, tq, ts, t0, n, extra)
-    levels = {k: v for k, v in extra.items() if re.match(r"^(bid|ask)_(px|qty)[2-5]$", k)} or None
+    xf, xnames, why = _train_features(book, idx, invalid)
+    levels = extra if len(extra) == len(_LVL_COLS) else None
     return SymData(bid, ask, bq, aq, mid, tt, tp, tq, ts, cumvol, cmax, cmin, feats, xf, xnames, why, levels)
 
 
 _LVL_COLS = [f"{side}_{kind}{k}" for side in ("bid", "ask") for kind in ("px", "qty") for k in range(2, 6)]
 _BANDS = {"05bp": 0.5, "1bp": 1.0, "2bp": 2.0, "5bp": 5.0}
-_EXTRA_COLS = (_LVL_COLS + ["ofi_l1", "ofi_l5", "ofi_1", "ofi_5", "n_quote_updates"]
-               + [f"{s_}_dep_{b}" for s_ in ("bid", "ask") for b in _BANDS])
 
 
-def _ofi_level(bp, bq_, ap, aq_):
-    """Cont et al. order-flow imbalance of one book level per step (forward-filled inputs)."""
-    e = np.zeros(len(bp))
-    pb, qb, pa, qa = bp[1:], bq_[1:], ap[1:], aq_[1:]
-    ob, oqb, oa, oqa = bp[:-1], bq_[:-1], ap[:-1], aq_[:-1]
-    e[1:] = (np.where(pb >= ob, qb, 0.0) - np.where(pb <= ob, oqb, 0.0)
-             - np.where(pa <= oa, qa, 0.0) + np.where(pa >= oa, oqa, 0.0))
-    return e
-
-
-def _train_features(bid, ask, bq, aq, mid, midf, tt, tp, tq, ts, t0: int, n: int, extra: dict | None = None):
-    """The ai_models training features (same code path as training: shared compute_features, schema FEATURE_NAMES).
-    Returns (X, names, None) or (None, None, reason). A non-None reason means DEGRADED: the model must not be served
-    from a mean-filled or reduced window; the engine falls back to the rule quoter and exposes the reason."""
-    extra = extra or {}
-    try:
-        import sys
-        from ..config import REPO_ROOT
-        if str(REPO_ROOT) not in sys.path:
-            sys.path.append(str(REPO_ROOT))
-        from ai_models.quoteo_train import FEATURE_NAMES as AI_NAMES, compute_features
-    except Exception as e:  # noqa: BLE001
-        return None, None, f"ai_models not importable ({e})"
-    try:
-        f = lambda x: pd.Series(x).ffill().bfill().to_numpy(np.float64)  # noqa: E731
-        b, a, bqf, aqf = f(bid), f(ask), f(bq), f(aq)
-        tot = np.where(bqf + aqf == 0, 1.0, bqf + aqf)
-        buy, sell, cnt = np.zeros(n), np.zeros(n), np.zeros(n)
-        last = midf.copy()
-        if len(tt):
-            ti = np.clip(((tt - t0) // STEP_MS).astype(int), 0, n - 1)
-            np.add.at(buy, ti, np.where(ts > 0, tq, 0.0))
-            np.add.at(sell, ti, np.where(ts < 0, tq, 0.0))
-            np.add.at(cnt, ti, 1.0)
-            lp = np.full(n, np.nan)
-            lp[ti] = tp                                       # later prints in a bucket overwrite earlier ones
-            last = pd.Series(lp).ffill().fillna(pd.Series(midf)).to_numpy()
-        cols = {"ts_ms": t0 + np.arange(n, dtype=np.int64) * STEP_MS, "mid": midf, "spread": a - b,
-                "microprice": (b * aqf + a * bqf) / tot, "bid_px": b, "ask_px": a, "bid_qty": bqf, "ask_qty": aqf,
-                "trade_buy_vol": buy, "trade_sell_vol": sell, "trade_vol": buy + sell,
-                "n_quote_updates": (np.nan_to_num(np.asarray(extra["n_quote_updates"], dtype=np.float64), nan=0.0)
-                                    if "n_quote_updates" in extra else np.where(np.isnan(bid), 0.0, 1.0)), "trade_n": cnt, "last_px": last}
-        # book levels 2-5: real columns when present, otherwise the schema cannot be satisfied -> degraded
-        lv = {k: f(extra[k]) for k in _LVL_COLS if k in extra}
-        if len(lv) != len(_LVL_COLS):
-            return None, None, "replay data has no 5-level book (levels 2-5 missing); re-import with import-bybit"
-        cols.update(lv)
-        cols.update({"bid_px1": b, "ask_px1": a, "bid_qty1": bqf, "ask_qty1": aqf})
-        # depth bands (cumulative size within X bp of mid): use the file's full-book columns, else the top-5 levels
-        for side in ("bid", "ask"):
-            for bn, bp_ in _BANDS.items():
-                c = f"{side}_dep_{bn}"
-                if c in extra:
-                    cols[c] = np.nan_to_num(f(extra[c]))
-                else:
-                    tot_q = np.zeros(n)
-                    for k in range(1, 6):
-                        px = (b if side == "bid" else a) if k == 1 else cols[f"{side}_px{k}"]
-                        q = (bqf if side == "bid" else aqf) if k == 1 else cols[f"{side}_qty{k}"]
-                        tot_q += np.where(np.abs(px - midf) / midf * 1e4 <= bp_, q, 0.0)
-                    cols[c] = tot_q
-        # order-flow imbalance per step: file columns when present, else Cont OFI from the gridded levels
-        def _ofi(names, ks):
-            for nm in names:
-                if nm in extra:
-                    return np.nan_to_num(extra[nm])
-            acc = np.zeros(n)
-            for k in ks:
-                g = (lambda s_, kind: cols[f"{s_}_{kind}{k}"]) if k > 1 else (lambda s_, kind: cols[f"{s_}_{kind}1"])
-                acc += _ofi_level(g("bid", "px"), g("bid", "qty"), g("ask", "px"), g("ask", "qty"))
-            return acc
-        cols["ofi_l1"] = _ofi(["ofi_l1", "ofi_1"], [1])
-        cols["ofi_l5"] = _ofi(["ofi_l5", "ofi_5"], [1, 2, 3, 4, 5])
-        df = pd.DataFrame(cols)
-        X, _ = compute_features(df, 0)
-        if X.ndim != 2 or X.shape[1] != len(AI_NAMES):
-            return None, None, f"feature width {X.shape} != len(FEATURE_NAMES)={len(AI_NAMES)}"
-        return X.astype(np.float32), list(AI_NAMES), None
-    except Exception as e:  # noqa: BLE001
-        log.warning("ai_models feature build failed (%s): model window DEGRADED, rule quoter will be used", e)
-        return None, None, f"feature build failed ({e})"
+def _train_features(book, idx, invalid):
+    """Consume the converter's canonical bucket columns, including event OFI."""
+    df = book.rename(columns={"bid": "bid_px", "ask": "ask_px"})
+    required = [*_LVL_COLS, "ofi_l1", "ofi_l5", "n_quote_updates", "last_px", "trade_n",
+                "trade_vol", "trade_buy_vol", "trade_sell_vol", "microprice", "mid", "spread",
+                *[f"{side}_dep_{band}" for side in ("bid", "ask") for band in _BANDS]]
+    missing = set(required + ["gap_flag"]) - set(df)
+    if missing:
+        return None, None, "missing training columns: " + ", ".join(sorted(missing))
+    if not np.isfinite(df[required].to_numpy(dtype=float)[~invalid[idx]]).all():
+        return None, None, "non-finite market input"
+    x = np.full((len(invalid), len(MODEL_NAMES)), np.nan, dtype=np.float32)
+    good = np.flatnonzero(~invalid[idx])
+    for segment in np.split(good, np.flatnonzero(np.diff(idx[good]) != 1) + 1):
+        if len(segment) <= 1200:
+            continue
+        values, valid = compute_features(df.iloc[segment], 1200)
+        x[idx[segment[valid]]] = values[valid]
+    return x, list(MODEL_NAMES), None
 
 
 _HEAD = {
@@ -209,7 +167,160 @@ _HEAD = {
 }
 
 
-class ReplayStore:
+class MarketDataProvider:
+    """Common session grid and quote/read interface. Only the writer advances the cursor."""
+    streaming = False
+
+    def health(self):
+        return {"mode": "demo" if self.synthetic else "replay", "healthy": True,
+                "status": "local", "synchronised": True, "gaps": 0, "reconnects": 0}
+
+    def prepare(self, engine):
+        return True
+
+    def start(self):
+        pass
+
+    async def stop(self):
+        pass
+
+
+    # ---- time --------------------------------------------------------
+    def hist_ts(self, sess: Session, i: int) -> int:
+        return sess.t0 + i * STEP_MS
+
+    # ---- row queries -------------------------------------------------
+    def row(self, sess: Session, sym: str, i: int):
+        sd = sess.data.get(sym)
+        if sd is None or i < 0 or i >= sess.n:
+            return None
+        b, a = sd.bid[i], sd.ask[i]
+        if np.isnan(b) or np.isnan(a) or a <= b:
+            return None
+        return float(b), float(a), float(sd.bq[i]), float(sd.aq[i])
+
+    def data_age_ms(self, sess: Session, sym: str, i: int) -> int:
+        sd = sess.data.get(sym)
+        if sd is None:
+            return 10**9
+        j = i
+        while j >= max(0, i - 200) and np.isnan(sd.bid[j]):
+            j -= 1
+        if j < max(0, i - 200):
+            return 10**9
+        return (i - j) * STEP_MS
+
+    def mid_at(self, sess: Session, sym: str, i: int) -> float | None:
+        sd = sess.data.get(sym)
+        if sd is None or i < 0 or i >= sess.n or np.isnan(sd.mid[i]):
+            return None
+        return float(sd.mid[i])
+
+    def ltp(self, sess: Session, sym: str, i: int) -> float | None:
+        sd = sess.data.get(sym)
+        if sd is None:
+            return None
+        k = int(np.searchsorted(sd.tt, sess.t0 + i * STEP_MS + STEP_MS, "left")) - 1
+        if k >= 0:
+            return float(sd.tp[k])
+        return self.mid_at(sess, sym, i)
+
+    def stats(self, sess: Session, sym: str, i: int) -> dict:
+        sd = sess.data[sym]
+        k = int(np.searchsorted(sd.tt, sess.t0 + i * STEP_MS + STEP_MS, "left"))
+        if not np.isfinite(sd.cmax[i]) or not np.isfinite(sd.mid[i]):
+            return None
+        return {"day_high": float(sd.cmax[i]), "day_low": float(sd.cmin[i]), "volume": float(sd.cumvol[k]),
+                "prev_close": float(sd.mid[0]) if not np.isnan(sd.mid[0]) else float(sd.mid[i])}
+
+    def trades(self, sess: Session, sym: str, i: int, sess_no: int, limit: int):
+        if sym not in sess.data:
+            return []
+        sd = sess.data[sym]
+        k = int(np.searchsorted(sd.tt, sess.t0 + i * STEP_MS + STEP_MS, "left"))
+        lo = max(0, k - limit)
+        out = []
+        for j in range(k - 1, lo - 1, -1):
+            disp = int(sd.tt[j]) - (0 if self.synthetic else STEP_MS - 1)
+            out.append({"t_ms": disp, "price": float(sd.tp[j]), "qty": float(sd.tq[j]),
+                        "side": "buy" if sd.tside[j] > 0 else "sell"})
+        return out
+
+    def candles(self, sess: Session, sym: str, i: int, sess_no: int, tf_s: int, limit: int):
+        if sym not in sess.data:
+            return []
+        sd = sess.data[sym]
+        hi = i + 1
+        mid = sd.mid[:hi]
+        disp = sess.t0 + np.arange(hi) * STEP_MS
+        valid = ~np.isnan(mid)
+        mid, disp = mid[valid], disp[valid]
+        if not len(mid):
+            return []
+        key = disp // (tf_s * 1000)
+        starts = np.concatenate([[0], np.flatnonzero(np.diff(key)) + 1])
+        ends = np.concatenate([starts[1:], [len(mid)]])
+        # volume from trades
+        tkey = (sd.tt - (0 if self.synthetic else STEP_MS - 1)) // (tf_s * 1000)
+        k = int(np.searchsorted(sd.tt, sess.t0 + i * STEP_MS + STEP_MS, "left"))
+        vols = {}
+        if k:
+            uk, inv = np.unique(tkey[:k], return_inverse=True)
+            sums = np.bincount(inv, weights=sd.tq[:k])
+            vols = dict(zip(uk.tolist(), sums.tolist()))
+        out = []
+        for s_, e_ in list(zip(starts, ends))[-limit:]:
+            seg = mid[s_:e_]
+            kk = int(key[s_])
+            out.append({"t": int(kk * tf_s), "o": float(seg[0]), "h": float(seg.max()), "l": float(seg.min()),
+                        "c": float(seg[-1]), "v": float(vols.get(kk, 0.0))})
+        return out
+
+    def window_degraded(self, sess: Session, sym: str) -> str | None:
+        """Reason the training-parity model window is unavailable for this symbol/session, else None."""
+        sd = sess.data.get(sym)
+        return "no data" if sd is None else sd.degraded
+
+    def model_window(self, sess: Session, sym: str, i: int, window: int):
+        """(feature_names, rows) for the model's `window` input: the F training features (len(FEATURE_NAMES)).
+        Raises if degraded; callers must check window_degraded() first (never silently fall back to 8 features)."""
+        sd = sess.data[sym]
+        if sd.xfeat is None:
+            raise RuntimeError(f"model window degraded: {sd.degraded}")
+        lo = max(0, i - window + 1)
+        return list(sd.xnames), sd.xfeat[lo:i + 1]
+
+    def features(self, sess: Session, sym: str, i: int, window: int = 0):
+        sd = sess.data[sym]
+        f = sd.feats[i]
+        if window:
+            lo = max(0, i - window + 1)
+            return f, sd.feats[lo:i + 1]
+        return f, None
+
+    # ---- news (illustrative, deterministic) --------------------------
+    def news_items(self, sess: Session, sym: str, sess_no: int):
+        if not self.synthetic:
+            return []
+        key = f"{sess.label}:{sym}"
+        rng = np.random.default_rng(int(hashlib.sha1(key.encode()).hexdigest()[:8], 16))
+        out = []
+        idx = PREROLL_STEPS - 600
+        k = 0
+        name = INSTRUMENTS[sym].name
+        while idx < sess.n:
+            r = rng.random()
+            label = "positive" if r < 0.34 else ("negative" if r < 0.68 else "neutral")
+            score = float(np.round(rng.uniform(0.15, 0.9) * (1 if label == "positive" else -1 if label == "negative" else 0.1), 2))
+            head = _HEAD[label][int(rng.integers(0, 3))].format(n=name)
+            out.append({"id": f"{sym}-{sess.pos}-{k}", "idx": int(idx), "headline": head, "source": "Illustrative Wire",
+                        "label": label, "score": score})
+            idx += int(rng.integers(800, 2400))
+            k += 1
+        return out
+
+
+class ReplayStore(MarketDataProvider):
     def __init__(self, replay_dir: Path):
         self.dir = replay_dir
         self.sessions: list[Session] = []
@@ -256,6 +367,8 @@ class ReplayStore:
                 continue
             s = Session(len(self.sessions), date, t0, n)
             for sym, (df, tr) in frames.items():
+                if not self.synthetic and not set(_LVL_COLS).issubset(df.columns):
+                    raise ValueError("historical replay requires five levels")
                 s.data[sym] = _build_sym(df, tr, t0, n)
             self.sessions.append(s)
         self.fingerprint = h.hexdigest()[:12]
@@ -268,142 +381,8 @@ class ReplayStore:
         """Honest, human label of where the replayed book comes from (never claims synthetic data is real)."""
         if self.synthetic:
             return "synthetic demo data"
-        return "real Bybit data" if self.venue == "bybit" else "real market data"
+        return "Historical Bybit replay" if self.venue == "bybit" else "Historical replay"
 
     @property
     def preroll(self) -> int:
         return PREROLL_STEPS
-
-    # ---- time --------------------------------------------------------
-    def hist_ts(self, sess: Session, i: int) -> int:
-        return sess.t0 + i * STEP_MS
-
-    def display_ts(self, sess_no: int, i: int) -> int:
-        return DISPLAY_OPEN_MS + (i - PREROLL_STEPS) * STEP_MS + sess_no * DAY_MS
-
-    # ---- row queries -------------------------------------------------
-    def row(self, sess: Session, sym: str, i: int):
-        sd = sess.data.get(sym)
-        if sd is None or i < 0 or i >= sess.n:
-            return None
-        b, a = sd.bid[i], sd.ask[i]
-        if np.isnan(b) or np.isnan(a) or a <= b:
-            return None
-        return float(b), float(a), float(sd.bq[i]), float(sd.aq[i])
-
-    def data_age_ms(self, sess: Session, sym: str, i: int) -> int:
-        sd = sess.data.get(sym)
-        if sd is None:
-            return 10**9
-        j = i
-        while j >= max(0, i - 200) and np.isnan(sd.bid[j]):
-            j -= 1
-        if j < max(0, i - 200):
-            return 10**9
-        return (i - j) * STEP_MS
-
-    def mid_at(self, sess: Session, sym: str, i: int) -> float | None:
-        sd = sess.data.get(sym)
-        if sd is None or i < 0 or i >= sess.n or np.isnan(sd.mid[i]):
-            return None
-        return float(sd.mid[i])
-
-    def ltp(self, sess: Session, sym: str, i: int) -> float | None:
-        sd = sess.data.get(sym)
-        if sd is None:
-            return None
-        k = int(np.searchsorted(sd.tt, sess.t0 + i * STEP_MS + STEP_MS, "left")) - 1
-        if k >= 0:
-            return float(sd.tp[k])
-        return self.mid_at(sess, sym, i)
-
-    def stats(self, sess: Session, sym: str, i: int) -> dict:
-        sd = sess.data[sym]
-        k = int(np.searchsorted(sd.tt, sess.t0 + i * STEP_MS + STEP_MS, "left"))
-        return {"day_high": float(sd.cmax[i]), "day_low": float(sd.cmin[i]), "volume": float(sd.cumvol[k]),
-                "prev_close": float(sd.mid[0]) if not np.isnan(sd.mid[0]) else float(sd.mid[i])}
-
-    def trades(self, sess: Session, sym: str, i: int, sess_no: int, limit: int):
-        if sym not in sess.data:
-            return []
-        sd = sess.data[sym]
-        k = int(np.searchsorted(sd.tt, sess.t0 + i * STEP_MS + STEP_MS, "left"))
-        lo = max(0, k - limit)
-        out = []
-        for j in range(k - 1, lo - 1, -1):
-            step = (int(sd.tt[j]) - sess.t0) // STEP_MS
-            disp = self.display_ts(sess_no, 0) + (step * STEP_MS) + (int(sd.tt[j]) - sess.t0) % STEP_MS
-            out.append({"t_ms": disp, "price": float(sd.tp[j]), "qty": float(sd.tq[j]),
-                        "side": "buy" if sd.tside[j] > 0 else "sell"})
-        return out
-
-    def candles(self, sess: Session, sym: str, i: int, sess_no: int, tf_s: int, limit: int):
-        if sym not in sess.data:
-            return []
-        sd = sess.data[sym]
-        hi = i + 1
-        mid = sd.mid[:hi]
-        disp = self.display_ts(sess_no, 0) + np.arange(hi) * STEP_MS
-        valid = ~np.isnan(mid)
-        mid, disp = mid[valid], disp[valid]
-        if not len(mid):
-            return []
-        key = disp // (tf_s * 1000)
-        starts = np.concatenate([[0], np.flatnonzero(np.diff(key)) + 1])
-        ends = np.concatenate([starts[1:], [len(mid)]])
-        # volume from trades
-        tkey = (self.display_ts(sess_no, 0) + ((sd.tt - sess.t0) // STEP_MS) * STEP_MS) // (tf_s * 1000)
-        k = int(np.searchsorted(sd.tt, sess.t0 + i * STEP_MS + STEP_MS, "left"))
-        vols = {}
-        if k:
-            uk, inv = np.unique(tkey[:k], return_inverse=True)
-            sums = np.bincount(inv, weights=sd.tq[:k])
-            vols = dict(zip(uk.tolist(), sums.tolist()))
-        out = []
-        for s_, e_ in list(zip(starts, ends))[-limit:]:
-            seg = mid[s_:e_]
-            kk = int(key[s_])
-            out.append({"t": int(kk * tf_s), "o": float(seg[0]), "h": float(seg.max()), "l": float(seg.min()),
-                        "c": float(seg[-1]), "v": float(vols.get(kk, 0.0))})
-        return out
-
-    def window_degraded(self, sess: Session, sym: str) -> str | None:
-        """Reason the training-parity model window is unavailable for this symbol/session, else None."""
-        sd = sess.data.get(sym)
-        return "no data" if sd is None else sd.degraded
-
-    def model_window(self, sess: Session, sym: str, i: int, window: int):
-        """(feature_names, rows) for the model's `window` input: the F training features (len(FEATURE_NAMES)).
-        Raises if degraded; callers must check window_degraded() first (never silently fall back to 8 features)."""
-        sd = sess.data[sym]
-        if sd.xfeat is None:
-            raise RuntimeError(f"model window degraded: {sd.degraded}")
-        lo = max(0, i - window + 1)
-        return list(sd.xnames), sd.xfeat[lo:i + 1]
-
-    def features(self, sess: Session, sym: str, i: int, window: int = 0):
-        sd = sess.data[sym]
-        f = sd.feats[i]
-        if window:
-            lo = max(0, i - window + 1)
-            return f, sd.feats[lo:i + 1]
-        return f, None
-
-    # ---- news (illustrative, deterministic) --------------------------
-    def news_items(self, sess: Session, sym: str, sess_no: int):
-        key = f"{sess.label}:{sym}"
-        rng = np.random.default_rng(int(hashlib.sha1(key.encode()).hexdigest()[:8], 16))
-        out = []
-        idx = PREROLL_STEPS - 600
-        k = 0
-        name = INSTRUMENTS[sym].name
-        while idx < sess.n:
-            r = rng.random()
-            label = "positive" if r < 0.34 else ("negative" if r < 0.68 else "neutral")
-            score = float(np.round(rng.uniform(0.15, 0.9) * (1 if label == "positive" else -1 if label == "negative" else 0.1), 2))
-            head = _HEAD[label][int(rng.integers(0, 3))].format(n=name)
-            out.append({"id": f"{sym}-{sess.pos}-{k}", "idx": int(idx), "headline": head, "source": "Illustrative Wire",
-                        "label": label, "score": score})
-            idx += int(rng.integers(800, 2400))
-            k += 1
-        return out
