@@ -6,8 +6,8 @@ state (floats): mid, spread_bp, imbalance, micro_minus_mid_bp, ret_10s_bp, ret_1
   half-life, unbounded), headlines in last 30 min, minutes since last headline (cap 240), has_news, max |score| in last 30 min;
   headlines visible from published+60 s), optional "news_on" (0 => feed zeros, like training with news off). States carrying
   only the old two keys (news_score, has_news) still work (the other three are derived approximately). Optional "window" (list of the last feature vectors) + "feature_names" (names for the window columns).
-returns {"center_bp","half_spread_bp","bid_split","ask_split","signals":{"10s":{up,flat,down},...}, "bid_enabled","ask_enabled","warnings"}.
-Missing features are filled with the TRAIN mean (scaled 0). Without a `window` an internal rolling history of the last L calls is used
+returns {"degraded","feature_schema_hash","center_bp","half_spread_bp","bid_split","ask_split","signals":{"10s":{up,flat,down},...}, "bid_enabled","ask_enabled","warnings"}.
+Features not supplied (the scalar state carries only 8 of F) are filled with the TRAIN mean and the result is flagged "degraded": true with a warning naming how many; a window whose names do not cover FEATURE_NAMES is flagged the same way. The schema hash of FEATURE_NAMES must match the model or loading raises ValueError (pass strict=True to also raise on any degraded call). Without a `window` an internal rolling history of the last L calls is used
 (call reset() when the replay restarts). Deterministic: same call sequence -> same outputs. Bad numeric input is sanitised and
 reported in "warnings"; a non-dict state raises ValueError (the backend then uses its rule quoter).
 """
@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ai_models.common import F, FEATURE_NAMES, HORIZON_NAMES
+from ai_models.common import F, FEATURE_NAMES, HORIZON_NAMES, stable_hash
 from ai_models.env.quote_builder import decode
 
 SCALAR_TO_FEATURE = {"spread_bp": "spread_bp", "imbalance": "imbalance", "micro_minus_mid_bp": "micro_minus_mid_bp",
@@ -34,6 +34,10 @@ BOUNDS = {"spread_bp": (0, 500), "imbalance": (-1, 1), "micro_minus_mid_bp": (-1
           "inventory_norm": (-1, 1)}
 
 
+def schema_hash(names) -> str:
+    return stable_hash(list(names))
+
+
 def _f(x, default=0.0):
     try:
         v = float(x)
@@ -43,7 +47,8 @@ def _f(x, default=0.0):
 
 
 class ModelQuoter:
-    def __init__(self, model_dir, torch_threads: int = 1):
+    def __init__(self, model_dir, torch_threads: int = 1, strict: bool = False):
+        self.strict = strict
         import torch
         self._torch = torch
         d = Path(model_dir)
@@ -56,12 +61,20 @@ class ModelQuoter:
         sc = self.cfg["scaler"]
         self.mean, self.std = np.asarray(sc["mean"], np.float64), np.asarray(sc["std"], np.float64)
         self.clip = float(sc["clip"])
+        if len(self.mean) != len(FEATURE_NAMES) or len(self.std) != len(FEATURE_NAMES):
+            raise ValueError(f"scaler length {len(self.mean)} != F={len(FEATURE_NAMES)}")
+        if sc.get("feature_names") is not None and list(sc["feature_names"]) != list(FEATURE_NAMES):
+            raise ValueError("scaler feature_names != FEATURE_NAMES")
         self.L = int(self.cfg["encoder"]["seq_len"])
         self.env = self.cfg["env"]
         self.tick = float(self.cfg["tick_size"])
         self.use_signals, self.use_news = bool(self.cfg["use_signals"]), bool(self.cfg["use_news"])
         self.model_feature_names = self.cfg["feature_names"]
-        assert self.model_feature_names == FEATURE_NAMES, "feature schema mismatch"
+        self.schema_hash = schema_hash(FEATURE_NAMES)
+        model_hash = self.cfg.get("feature_schema_hash") or schema_hash(self.model_feature_names)
+        if self.model_feature_names != list(FEATURE_NAMES) or model_hash != self.schema_hash:
+            raise ValueError(f"feature schema mismatch: model {model_hash} ({len(self.model_feature_names)} features) vs code {self.schema_hash} "
+                             f"({len(FEATURE_NAMES)} features); retrain/re-export the model with the current FEATURE_NAMES")
         from ai_models.models.lightgbm_signals import SignalModel
         self.signals = SignalModel(d, n_jobs=1) if (d / "lgbm_H20.txt").exists() else None
         self.encoder = self.actor = None
@@ -105,10 +118,13 @@ class ModelQuoter:
         return s, warns
 
     def _row_from_state(self, s: dict, state: dict, warns: list[str]) -> np.ndarray:
-        row = self.mean.copy()                     # unknown features -> train mean
+        row = self.mean.copy()                     # unknown features -> train mean (FLAGGED as degraded, see predict)
+        given = set()
         for k, fname in SCALAR_TO_FEATURE.items():
             if np.isfinite(s[k]):
                 row[FEATURE_NAMES.index(fname)] = s[k] * FEATURE_SCALE.get(k, 1.0)
+                given.add(fname)
+        self._missing = [n for n in FEATURE_NAMES if n not in given]
         return row
 
     def _window(self, state: dict, last_row: np.ndarray, warns: list[str]) -> np.ndarray:
@@ -118,6 +134,8 @@ class ModelQuoter:
                 arr = np.asarray(w, dtype=np.float64)
                 if arr.ndim == 2 and arr.shape[1] == len(names):
                     out = np.tile(self.mean, (arr.shape[0], 1))
+                    mapped = {SCALAR_TO_FEATURE.get(n, n) for n in names}
+                    self._missing = [n for n in FEATURE_NAMES if n not in mapped]
                     for j, n in enumerate(names):
                         fn = SCALAR_TO_FEATURE.get(n, n)          # accept contract names (ret_10s_bp ...) and training names
                         if fn in FEATURE_NAMES:
@@ -152,8 +170,16 @@ class ModelQuoter:
             raise ValueError("state must be a dict")
         torch = self._torch
         s, warns = self._sanitise(state)
+        self._missing = []
         row = self._row_from_state(s, state, warns)
         window = self._window(state, row, warns)
+        degraded = bool(self._missing)
+        if degraded:
+            msg = (f"degraded: {len(self._missing)} of {F} features not supplied and filled with the train mean "
+                   f"(first: {', '.join(self._missing[:5])}); supply a full window carrying FEATURE_NAMES for undegraded output")
+            if self.strict:
+                raise ValueError(msg)
+            warns.append(msg)
         raw_last = window[-1]
         sig = None
         if self.signals is not None:
@@ -190,6 +216,8 @@ class ModelQuoter:
         res = {"center_bp": float(q["center_bp"][0]), "half_spread_bp": float(q["half_spread_bp"][0]),
                "bid_split": float(q["bid_split"][0]), "ask_split": float(q["ask_split"][0]),
                "bid_enabled": bool(q["bid_enabled"][0]), "ask_enabled": bool(q["ask_enabled"][0])}
+        res["degraded"] = degraded
+        res["feature_schema_hash"] = self.schema_hash
         if out_signals is not None:
             res["signals"] = out_signals
         if warns:

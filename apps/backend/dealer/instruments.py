@@ -19,7 +19,7 @@ class Instrument:
     base_size: Decimal      # total posted size per side
     start_mid: float        # synthetic data only
     sigma_bp: float         # synthetic per-step vol (bp)
-    binance_symbol: str
+    venue_symbol: str    # Bybit linear USDT perpetual symbol
     kind: str = "crypto"
 
 

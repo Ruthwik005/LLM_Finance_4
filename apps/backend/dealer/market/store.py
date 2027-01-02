@@ -40,7 +40,10 @@ class SymData:
     cmax: np.ndarray
     cmin: np.ndarray
     feats: np.ndarray   # n x len(FEATURE_NAMES)
-    xfeat: np.ndarray | None = None   # n x 25 ai_models training features (exact parity with the model's window) or None
+    xfeat: np.ndarray | None = None   # n x F ai_models training features (exact parity with the model's window) or None
+    xnames: list[str] | None = None   # the FEATURE_NAMES the xfeat columns follow (schema of the training code)
+    degraded: str | None = None       # reason the training-parity window is unavailable (model must not be fed)
+    levels: dict[str, np.ndarray] | None = None   # optional book levels 1-5 (bid_px1..5, bid_qty1..5, ask_px1..5, ask_qty1..5)
 
 
 @dataclass
@@ -67,6 +70,7 @@ def _build_sym(book: pd.DataFrame, trades: pd.DataFrame | None, t0: int, n: int)
         a[idx[ok]] = book[col].to_numpy()[ok]
         return a
     bid, ask, bq, aq = grid("bid"), grid("ask"), grid("bid_qty"), grid("ask_qty")
+    extra = {c: grid(c) for c in _EXTRA_COLS if c in book.columns}
     mid = (bid + ask) / 2.0
     if trades is not None and len(trades):
         tt = trades["ts_ms"].to_numpy().astype("int64")
@@ -101,21 +105,41 @@ def _build_sym(book: pd.DataFrame, trades: pd.DataFrame | None, t0: int, n: int)
     else:
         flow10 = np.zeros(n)
     feats = np.column_stack([spread_bp, imb, micro, _ret(midf, 20), _ret(midf, 120), _ret(midf, 600), vol1m, flow10])
-    xf = _train_features(bid, ask, bq, aq, mid, midf, tt, tp, tq, ts, t0, n)
-    return SymData(bid, ask, bq, aq, mid, tt, tp, tq, ts, cumvol, cmax, cmin, feats, xf)
+    xf, xnames, why = _train_features(bid, ask, bq, aq, mid, midf, tt, tp, tq, ts, t0, n, extra)
+    levels = {k: v for k, v in extra.items() if re.match(r"^(bid|ask)_(px|qty)[2-5]$", k)} or None
+    return SymData(bid, ask, bq, aq, mid, tt, tp, tq, ts, cumvol, cmax, cmin, feats, xf, xnames, why, levels)
 
 
-def _train_features(bid, ask, bq, aq, mid, midf, tt, tp, tq, ts, t0: int, n: int):
-    """The 25 ai_models training features (exact same code path as training) so the model's window is NOT mean-filled.
-    Returns None when ai_models.features.builder is not importable (numpy/pandas only, no torch needed)."""
+_LVL_COLS = [f"{side}_{kind}{k}" for side in ("bid", "ask") for kind in ("px", "qty") for k in range(2, 6)]
+_BANDS = {"05bp": 0.5, "1bp": 1.0, "2bp": 2.0, "5bp": 5.0}
+_EXTRA_COLS = (_LVL_COLS + ["ofi_l1", "ofi_l5", "ofi_1", "ofi_5", "n_quote_updates"]
+               + [f"{s_}_dep_{b}" for s_ in ("bid", "ask") for b in _BANDS])
+
+
+def _ofi_level(bp, bq_, ap, aq_):
+    """Cont et al. order-flow imbalance of one book level per step (forward-filled inputs)."""
+    e = np.zeros(len(bp))
+    pb, qb, pa, qa = bp[1:], bq_[1:], ap[1:], aq_[1:]
+    ob, oqb, oa, oqa = bp[:-1], bq_[:-1], ap[:-1], aq_[:-1]
+    e[1:] = (np.where(pb >= ob, qb, 0.0) - np.where(pb <= ob, oqb, 0.0)
+             - np.where(pa <= oa, qa, 0.0) + np.where(pa >= oa, oqa, 0.0))
+    return e
+
+
+def _train_features(bid, ask, bq, aq, mid, midf, tt, tp, tq, ts, t0: int, n: int, extra: dict | None = None):
+    """The ai_models training features (same code path as training: shared compute_features, schema FEATURE_NAMES).
+    Returns (X, names, None) or (None, None, reason). A non-None reason means DEGRADED: the model must not be served
+    from a mean-filled or reduced window; the engine falls back to the rule quoter and exposes the reason."""
+    extra = extra or {}
     try:
         import sys
         from ..config import REPO_ROOT
         if str(REPO_ROOT) not in sys.path:
             sys.path.append(str(REPO_ROOT))
+        from ai_models.common import FEATURE_NAMES as AI_NAMES
         from ai_models.features.builder import compute_features
-    except Exception:  # noqa: BLE001
-        return None
+    except Exception as e:  # noqa: BLE001
+        return None, None, f"ai_models not importable ({e})"
     try:
         f = lambda x: pd.Series(x).ffill().bfill().to_numpy(np.float64)  # noqa: E731
         b, a, bqf, aqf = f(bid), f(ask), f(bq), f(aq)
@@ -130,15 +154,50 @@ def _train_features(bid, ask, bq, aq, mid, midf, tt, tp, tq, ts, t0: int, n: int
             lp = np.full(n, np.nan)
             lp[ti] = tp                                       # later prints in a bucket overwrite earlier ones
             last = pd.Series(lp).ffill().fillna(pd.Series(midf)).to_numpy()
-        df = pd.DataFrame({"ts_ms": t0 + np.arange(n, dtype=np.int64) * STEP_MS, "mid": midf, "spread": a - b,
-                           "microprice": (b * aqf + a * bqf) / tot, "bid_qty": bqf, "ask_qty": aqf,
-                           "trade_buy_vol": buy, "trade_sell_vol": sell, "trade_vol": buy + sell,
-                           "n_quote_updates": np.where(np.isnan(bid), 0.0, 1.0), "trade_n": cnt, "last_px": last})
+        cols = {"ts_ms": t0 + np.arange(n, dtype=np.int64) * STEP_MS, "mid": midf, "spread": a - b,
+                "microprice": (b * aqf + a * bqf) / tot, "bid_px": b, "ask_px": a, "bid_qty": bqf, "ask_qty": aqf,
+                "trade_buy_vol": buy, "trade_sell_vol": sell, "trade_vol": buy + sell,
+                "n_quote_updates": (np.nan_to_num(np.asarray(extra["n_quote_updates"], dtype=np.float64), nan=0.0)
+                                    if "n_quote_updates" in extra else np.where(np.isnan(bid), 0.0, 1.0)), "trade_n": cnt, "last_px": last}
+        # book levels 2-5: real columns when present, otherwise the schema cannot be satisfied -> degraded
+        lv = {k: f(extra[k]) for k in _LVL_COLS if k in extra}
+        if len(lv) != len(_LVL_COLS):
+            return None, None, "replay data has no 5-level book (levels 2-5 missing); re-import with import-bybit"
+        cols.update(lv)
+        cols.update({"bid_px1": b, "ask_px1": a, "bid_qty1": bqf, "ask_qty1": aqf})
+        # depth bands (cumulative size within X bp of mid): use the file's full-book columns, else the top-5 levels
+        for side in ("bid", "ask"):
+            for bn, bp_ in _BANDS.items():
+                c = f"{side}_dep_{bn}"
+                if c in extra:
+                    cols[c] = np.nan_to_num(f(extra[c]))
+                else:
+                    tot_q = np.zeros(n)
+                    for k in range(1, 6):
+                        px = (b if side == "bid" else a) if k == 1 else cols[f"{side}_px{k}"]
+                        q = (bqf if side == "bid" else aqf) if k == 1 else cols[f"{side}_qty{k}"]
+                        tot_q += np.where(np.abs(px - midf) / midf * 1e4 <= bp_, q, 0.0)
+                    cols[c] = tot_q
+        # order-flow imbalance per step: file columns when present, else Cont OFI from the gridded levels
+        def _ofi(names, ks):
+            for nm in names:
+                if nm in extra:
+                    return np.nan_to_num(extra[nm])
+            acc = np.zeros(n)
+            for k in ks:
+                g = (lambda s_, kind: cols[f"{s_}_{kind}{k}"]) if k > 1 else (lambda s_, kind: cols[f"{s_}_{kind}1"])
+                acc += _ofi_level(g("bid", "px"), g("bid", "qty"), g("ask", "px"), g("ask", "qty"))
+            return acc
+        cols["ofi_l1"] = _ofi(["ofi_l1", "ofi_1"], [1])
+        cols["ofi_l5"] = _ofi(["ofi_l5", "ofi_5"], [1, 2, 3, 4, 5])
+        df = pd.DataFrame(cols)
         X, _ = compute_features(df, 0)
-        return X.astype(np.float32)
+        if X.ndim != 2 or X.shape[1] != len(AI_NAMES):
+            return None, None, f"feature width {X.shape} != len(FEATURE_NAMES)={len(AI_NAMES)}"
+        return X.astype(np.float32), list(AI_NAMES), None
     except Exception as e:  # noqa: BLE001
-        log.warning("ai_models feature build failed (%s); model window falls back to the 8 contract features", e)
-        return None
+        log.warning("ai_models feature build failed (%s): model window DEGRADED, rule quoter will be used", e)
+        return None, None, f"feature build failed ({e})"
 
 
 _HEAD = {
@@ -156,6 +215,7 @@ class ReplayStore:
         self.dir = replay_dir
         self.sessions: list[Session] = []
         self.synthetic = True
+        self.venue = ""
         self.fingerprint = ""
         self.load()
 
@@ -169,8 +229,14 @@ class ReplayStore:
         if mf.exists():
             man = json.loads(mf.read_text())
         self.synthetic = bool(man.get("synthetic", True))
+        venues = {f.get("venue") for f in (man.get("files") or []) if isinstance(f, dict)}
+        self.venue = venues.pop() if len(venues) == 1 else ("mixed" if venues else "")
+        listed = ({(f if isinstance(f, str) else f"{f['symbol']}_{f['date']}.parquet") for f in man["files"] if isinstance(f, str) or self.synthetic or not f.get("synthetic")}
+                  if man.get("files") is not None else None)     # manifest lists the real files: stale synthetic ones are ignored
         by_date: dict[str, dict[str, Path]] = {}
         for p in sorted(self.dir.glob("*.parquet")):
+            if listed is not None and p.name not in listed:
+                continue
             m = re.match(r"^([A-Z]+)_(\d{4}-\d{2}-\d{2})\.parquet$", p.name)
             if m and m.group(1) in INSTRUMENTS:
                 by_date.setdefault(m.group(2), {})[m.group(1)] = p
@@ -197,6 +263,13 @@ class ReplayStore:
         if not self.sessions:
             raise RuntimeError(f"no usable replay sessions in {self.dir}")
         log.info("replay store: %d sessions, synthetic=%s", len(self.sessions), self.synthetic)
+
+    @property
+    def source_label(self) -> str:
+        """Honest, human label of where the replayed book comes from (never claims synthetic data is real)."""
+        if self.synthetic:
+            return "synthetic demo data"
+        return "real Bybit data" if self.venue == "bybit" else "real market data"
 
     @property
     def preroll(self) -> int:
@@ -295,14 +368,19 @@ class ReplayStore:
                         "c": float(seg[-1]), "v": float(vols.get(kk, 0.0))})
         return out
 
+    def window_degraded(self, sess: Session, sym: str) -> str | None:
+        """Reason the training-parity model window is unavailable for this symbol/session, else None."""
+        sd = sess.data.get(sym)
+        return "no data" if sd is None else sd.degraded
+
     def model_window(self, sess: Session, sym: str, i: int, window: int):
-        """(feature_names, rows) for the model's `window` input: the 25 training features when available."""
+        """(feature_names, rows) for the model's `window` input: the F training features (len(FEATURE_NAMES)).
+        Raises if degraded; callers must check window_degraded() first (never silently fall back to 8 features)."""
         sd = sess.data[sym]
+        if sd.xfeat is None:
+            raise RuntimeError(f"model window degraded: {sd.degraded}")
         lo = max(0, i - window + 1)
-        if sd.xfeat is not None:
-            from ai_models.common import FEATURE_NAMES as AI_NAMES
-            return list(AI_NAMES), sd.xfeat[lo:i + 1]
-        return list(FEATURE_NAMES), sd.feats[lo:i + 1]
+        return list(sd.xnames), sd.xfeat[lo:i + 1]
 
     def features(self, sess: Session, sym: str, i: int, window: int = 0):
         sd = sess.data[sym]

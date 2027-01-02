@@ -13,6 +13,11 @@ import { useFunds, useMarketFeed, useUserFeed } from '../lib/hooks'
 import { post } from '../lib/api'
 import { money, fmtDT } from '../lib/format'
 
+export const DataBadge = ({ source, className = '' }: { source?: string; className?: string }) => {
+  if (!source) return null
+  const synth = /synthetic/i.test(source)
+  return <span className={clsx('inline-flex items-center rounded-full border px-2.5 py-1 text-[10.5px] font-bold tracking-[0.06em] whitespace-nowrap', synth ? 'border-neg/50 bg-neg/10 text-neg' : 'border-pos/40 bg-pos/10 text-pos', className)} title={synth ? 'The replayed book is generated demo data, not a real market.' : 'Replay of recorded real exchange order-book data. Prices are not live.'}>{synth ? 'SYNTHETIC DATA' : source.toUpperCase()}</span>
+}
 export const SimBadge = ({ className = '' }: { className?: string }) => (
   <span className={clsx('inline-flex items-center gap-1.5 rounded-full border border-warn/50 bg-warn/10 px-2.5 py-1 text-[10.5px] font-bold tracking-[0.08em] text-warn whitespace-nowrap', className)} title="Replayed historical data. Prices are not live. No real money.">
     <span className="h-1.5 w-1.5 rounded-full bg-warn animate-pulseDot" />SIMULATION · VIRTUAL MONEY
@@ -76,6 +81,7 @@ export function TraderShell() {
           </nav>
           <div className="ml-auto flex min-w-0 items-center gap-2">
             <SimBadge className="hidden lg:inline-flex" />
+            <DataBadge source={clock?.data_source} className="hidden lg:inline-flex" />
             <div className="hidden 2xl:flex items-center gap-2 whitespace-nowrap rounded-xl border border-line px-3 h-9 text-xs">
               <span className={clsx('h-2 w-2 rounded-full', clock?.status === 'running' ? 'bg-pos animate-pulseDot' : clock?.status === 'paused' ? 'bg-warn' : 'bg-neg')} />
               <span className="font-semibold">{clock?.status === 'running' ? 'Market open' : clock?.status === 'paused' ? 'Paused' : clock?.status === 'halted' ? 'Halted' : '—'}</span>
@@ -110,7 +116,7 @@ export function TraderShell() {
           <motion.div key={loc.pathname.startsWith('/stock') ? 'stock' : loc.pathname} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: .18 }}><RouteBoundary><Outlet /></RouteBoundary></motion.div>
         </AnimatePresence>
       </main>
-      <footer className="hidden md:block border-t border-line/60 py-3 text-center text-xs text-muted">Replayed historical data. Prices are not live. Quoteo is a simulation: no real money, no real trading. Crypto instruments are shown as stock-style instruments for learning only.</footer>
+      <footer className="hidden md:block border-t border-line/60 py-3 text-center text-xs text-muted">{clock?.data_source && /synthetic/i.test(clock.data_source) ? 'Replay of SYNTHETIC demo data (not a real market).' : 'Replayed historical data.'} Prices are not live. Quoteo is a simulation: no real money, no real trading. Crypto instruments are shown as stock-style instruments for learning only.</footer>
       <nav aria-label="Mobile" className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg/90 backdrop-blur-xl md:hidden safe-b">
         <div className="grid grid-cols-5">
           {[...NAV, { to: '/profile', label: 'Profile', icon: UserIcon }].map((n) => (

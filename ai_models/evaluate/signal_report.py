@@ -1,6 +1,6 @@
 """Out-of-sample honesty report for the LightGBM signal heads (works on real and synthetic runs).
 
-    python -m ai_models.evaluate.signal_report --config real_sanity.yaml
+    python -m ai_models.evaluate.signal_report --config bybit_sanity.yaml
 For val and test (and each test day) and each horizon it prints / writes <run>/eval/signal_report.json:
   * 3-class accuracy of the model vs (a) the majority class of the TRAIN set, (b) the majority class of the evaluation rows themselves (an ORACLE baseline)
   * log-loss vs the train prior and vs the evaluation-set prior (oracle)

@@ -27,7 +27,8 @@ def instrument_dict(eng, sym: str) -> dict:
         status = "halted"
     return {"symbol": sym, "name": inst.name, "kind": "crypto", "tick": fs(inst.tick), "lot": fs(inst.lot),
             "price_dp": inst.price_dp, "qty_dp": inst.qty_dp, "max_order_qty": fs(eng.L("max_order_qty", sym)),
-            "min_notional": fs(inst.min_notional), "status": status}
+            "min_notional": fs(inst.min_notional), "status": status,
+            "data_available": sym in eng.sess.data}
 
 
 def market_snapshot(eng, sym: str) -> dict:

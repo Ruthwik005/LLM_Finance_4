@@ -1,7 +1,7 @@
 """Export a trained run to `artifacts/models/<name>/` so the app's Model Centre lists it and `load_quoter` can serve it.
 
     python -m ai_models.export.export_to_app --config fast_smoke.yaml --policy policy_finetune --name quoteo-smoke-v0 --kind smoke
-    python -m ai_models.export.export_to_app --config btc_l1_default.yaml --policy policy_E5 --encoder enc_E5 --name quoteo-btc-sac-v1 --kind research
+    python -m ai_models.export.export_to_app --config btc_bybit_default.yaml --policy policy_E5 --encoder enc_E5 --name quoteo-btc-sac-v1 --kind research
     python -m ai_models.export.export_to_app --config fast_smoke.yaml --rule-only --name quoteo-smoke-ltiic    # tuned LTIIC on LightGBM signals, no NN
 Directory written: model_card.json, serving_config.json, lgbm_H*.txt, calib.json, encoder.pt, policy.pt, expert.json.
 `--zip` also writes <name>.zip next to it (for sharing / publishing, see pretrained/README.md).
@@ -38,6 +38,8 @@ def main() -> None:
     out.mkdir(parents=True)
     feats = read_json(rd / "features" / "features.json")
     scaler = read_json(rd / "features" / "scaler.json")
+    assert scaler["feature_names"] == list(FEATURE_NAMES), "scaler feature_names != FEATURE_NAMES: rebuild features"
+    assert len(scaler["mean"]) == len(scaler["std"]) == len(FEATURE_NAMES), "scaler length != F"
     files = []
 
     def cp(src: Path, dst: str):
@@ -58,7 +60,7 @@ def main() -> None:
     elif not expert_p.exists():
         raise SystemExit("--rule-only needs eval/expert_params.json (run ai_models.evaluate.run_ladder first)")
     news_meta = run_dir(cfg, "news", create=False) / "news_meta.json"
-    serving_cfg = {"feature_names": FEATURE_NAMES, "scaler": {k: scaler[k] for k in ("mean", "std", "clip")}, "encoder": cfg["encoder"],
+    serving_cfg = {"feature_names": FEATURE_NAMES, "feature_schema_hash": stable_hash(list(FEATURE_NAMES)), "scaler": {k: scaler[k] for k in ("mean", "std", "clip")}, "encoder": cfg["encoder"],
                    "env": pol_meta.get("env", cfg["env"]), "tick_size": cfg["data"]["tick_size"], "use_signals": use_sig, "use_news": use_news,
                    "news_scaler": read_json(news_meta)["scaler"] if (use_news and news_meta.exists()) else None, "algo": algo,
                    "horizons": HORIZON_NAMES, "instrument": cfg["data"]["instrument"]}

@@ -1,7 +1,7 @@
 """End-to-end orchestrator: data -> features -> audit -> signals -> news -> encoder -> policy -> evaluate -> gate -> export.
 
     python -m ai_models.train.run_pipeline --config fast_smoke.yaml --name quoteo-smoke-v0          # minutes, SYNTHETIC data
-    python -m ai_models.train.run_pipeline --config btc_l1_default.yaml --skip data --name quoteo-btc-v1   # real data prepared before
+    python -m ai_models.train.run_pipeline --config btc_bybit_default.yaml --skip data --name quoteo-btc-v1   # real data prepared before
     python -m ai_models.train.run_pipeline --config fast_smoke.yaml --ladder E1,E3,E4 --only ladder      # experiment ladder
 Policy stage runs scratch -> finetune (from the scratch checkpoint) -> pretrained (loads the scratch checkpoint as if downloaded).
 News is part of the main model (market-wide sentiment, FinBERT); the ladder also runs E2p (news scores shuffled = placebo).
@@ -40,6 +40,8 @@ def main() -> None:
     ap.add_argument("--only", nargs="*", default=None)
     ap.add_argument("--skip", nargs="*", default=[])
     ap.add_argument("--ladder", default="", help="comma list of ladder ids, e.g. E1,E3,E4,E5")
+    ap.add_argument("--ladder-seeds", default="0", help="comma list of seeds for ladder entries in --ladder-multiseed (others use the first seed only)")
+    ap.add_argument("--ladder-multiseed", default="", help="ladder ids that run every seed in --ladder-seeds, e.g. E1,E4,E5")
     ap.add_argument("--final-policy", default="policy_finetune")
     ap.add_argument("--out-models", default=str(REPO_ROOT / "artifacts" / "models"))
     a = ap.parse_args()
@@ -77,9 +79,9 @@ def main() -> None:
                 print("\n$", " ".join(cmd[2:]), flush=True)
                 subprocess.run(cmd, cwd=REPO_ROOT, check=True)
         else:
-            print("real data: run download_binance + convert_binance first (see ai_models/README.md); checking presence only")
+            print("real data: run download_bybit + convert_bybit first (see ai_models/README.md); checking presence only")
             if not any((storage_path(d["replay_dir"]) / d["symbol"]).glob("*.parquet")):
-                raise SystemExit("no replay parquet found. python -m ai_models.data.download_binance ... && python -m ai_models.data.convert_binance ...")
+                raise SystemExit("no replay parquet found. python -m ai_models.data.download_bybit ... && python -m ai_models.data.convert_bybit ...")
             if cfg["news"]["enabled"] and not storage_path(cfg["news"]["path"]).exists():
                 raise SystemExit(f"news.enabled=true but {storage_path(cfg['news']['path'])} is missing. Run (see DATASETS.md): download_news hf --subset "
                                  "yahoo_finance_felixdrinkall, prepare-hf, verify; or pass --set news.enabled=false --set policy.use_news=false")
@@ -119,8 +121,11 @@ def main() -> None:
             enc = f"enc_{e['encoder']['kind']}"
             if not (run_dir(cfg, enc, create=False) / "encoder.pt").exists():
                 run("ai_models.train.train_encoder", "--out-name", enc, *ov_args)
-            run("ai_models.train.train_policy", "--mode", "scratch", "--enc-name", enc, "--out-name", f"policy_{eid}", *ov_args)
-            pols.append(f"{eid}=policy_{eid}:{enc}")
+            seeds = [int(x) for x in a.ladder_seeds.split(",")]
+            for sd in (seeds if eid in a.ladder_multiseed.split(",") else seeds[:1]):
+                tag = eid if sd == seeds[0] else f"{eid}_s{sd}"
+                run("ai_models.train.train_policy", "--mode", "scratch", "--enc-name", enc, "--out-name", f"policy_{tag}", *ov_args, "--set", f"seed={sd}")
+                pols.append(f"{tag}=policy_{tag}:{enc}")
         run("ai_models.evaluate.run_ladder", "--skip-tune", "--policies", *pols)
     print(f"\npipeline finished in {time.time() - t_all:.0f}s. Models: {a.out_models}/{name}")
 

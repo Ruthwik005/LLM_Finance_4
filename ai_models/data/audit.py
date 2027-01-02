@@ -2,8 +2,9 @@
 
     python -m ai_models.data.audit --config fast_smoke.yaml            # replay days + (if built) features/splits/scaler
 Checks: crossed/locked book, non-positive price/qty, monotonic ts, spread sanity, gap share, daily coverage vs median,
-duplicate timestamps, replay-store schema; after features exist: split leakage (max(train) < min(val) - gap), scaler fit on
-train only (hash), feature schema (F=25), label horizon vs gap, news availability (published + delay <= t).
+duplicate timestamps, replay-store schema, 5-level ordering (bid px descending / ask px ascending, qty > 0), cumulative depth bands
+monotone, finite OFI, Bybit/5-level manifest + parquet metadata; after features exist: split leakage (max(train) < min(val) - gap),
+scaler fit on train only (hash), feature schema (F = len(FEATURE_NAMES)), label horizon vs gap, news availability.
 """
 from __future__ import annotations
 
@@ -14,9 +15,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ai_models.common import (F, FEATURE_NAMES, REPLAY_COLUMNS, STEP_MS, add_common_args, config_from_args, read_json, run_dir,
+from ai_models.common import (DEPTH_COLUMNS, F, FEATURE_NAMES, N_LEVELS, REPLAY_COLUMNS, STEP_MS, add_common_args, config_from_args, read_json, run_dir,
                               storage_path, write_json)
-from ai_models.data.replay import date_range, is_synthetic_dir
+from ai_models.data.replay import date_range, is_synthetic_dir, read_day_meta, read_manifest
 
 
 def audit_replay(cfg: dict) -> dict:
@@ -38,9 +39,32 @@ def audit_replay(cfg: dict) -> dict:
         info["step_irregular"] = int((np.diff(df.ts_ms.to_numpy()) != STEP_MS).sum())
         spr_bp = (df.spread / df.mid * 1e4)
         info["spread_outliers"] = int(((spr_bp <= 0) | (spr_bp > 50)).sum())
+        if list(df.columns) == REPLAY_COLUMNS:
+            bp = [df["bid_px"]] + [df[f"bid_px{i}"] for i in range(2, N_LEVELS + 1)]
+            ap = [df["ask_px"]] + [df[f"ask_px{i}"] for i in range(2, N_LEVELS + 1)]
+            info["level_order_bad"] = int(sum((bp[i] <= bp[i + 1]).sum() + (ap[i] >= ap[i + 1]).sum() for i in range(N_LEVELS - 1)))
+            qcols = ["bid_qty", "ask_qty"] + [f"{s}_qty{i}" for s in ("bid", "ask") for i in range(2, N_LEVELS + 1)]
+            info["nonpositive_level_qty"] = int((df[qcols] <= 0).any(axis=1).sum())
+            bad_dep = 0
+            for s_ in ("bid", "ask"):
+                d_ = df[[f"{s_}_dep_{b}" for b in ("05bp", "1bp", "2bp", "5bp")]].to_numpy()
+                bad_dep += int((np.diff(d_, axis=1) < -1e-9).any(axis=1).sum() + (d_ < 0).any(axis=1).sum())
+            info["depth_band_bad"] = bad_dep
+            info["ofi_nonfinite"] = int((~np.isfinite(df[["ofi_l1", "ofi_l5"]].to_numpy())).sum())
+            info["nan_depth"] = int(df[DEPTH_COLUMNS].isna().sum().sum())
+            for k in ("level_order_bad", "nonpositive_level_qty", "depth_band_bad", "ofi_nonfinite", "nan_depth"):
+                if info[k]:
+                    errors.append(f"{day}: {k}={info[k]}")
+            meta = read_day_meta(p)
+            if not meta.get("synthetic", False) and (meta.get("venue") != "bybit" or meta.get("levels") != N_LEVELS):
+                errors.append(f"{day}: parquet metadata is not a Bybit {N_LEVELS}-level day: {meta.get('venue')}/{meta.get('levels')}")
         info["gap_share"] = float(df.gap_flag.mean())
         info["nan_core"] = int(df[["bid_px", "ask_px", "mid"]].isna().sum().sum())
-        for k in ("crossed", "nonpositive", "non_monotonic_ts", "spread_outliers", "nan_core"):
+        info["ts_off_grid"] = int((df.ts_ms.to_numpy() % STEP_MS != 0).sum())
+        info["zero_trade_volume"] = bool(float(df.trade_vol.sum()) == 0.0)
+        if info["zero_trade_volume"]:
+            warnings.append(f"{day}: zero trade volume all day (trades file missing?)")
+        for k in ("crossed", "nonpositive", "non_monotonic_ts", "step_irregular", "ts_off_grid", "spread_outliers", "nan_core"):
             if info[k]:
                 errors.append(f"{day}: {k}={info[k]}")
         if info["gap_share"] > 0.2:
@@ -51,6 +75,9 @@ def audit_replay(cfg: dict) -> dict:
         for x in days:
             if x["rows"] < 0.5 * med:
                 errors.append(f"{x['day']}: coverage {x['rows']} < 50% of median {med:.0f}")
+    man = read_manifest(rdir, sym)
+    if man and not man.get("synthetic", False) and (man.get("levels") != N_LEVELS or man.get("venue") != "bybit"):
+        errors.append(f"MANIFEST.json is not a Bybit {N_LEVELS}-level store (venue={man.get('venue')}, levels={man.get('levels')}): stale L1/Binance data?")
     return {"symbol": sym, "replay_dir": str(rdir), "synthetic": is_synthetic_dir(rdir, sym), "n_days": len(days),
             "days": days, "errors": errors, "warnings": warnings}
 
@@ -63,14 +90,14 @@ def audit_features(cfg: dict) -> dict:
     m = read_json(meta_p)
     errors = []
     if m["feature_names"] != FEATURE_NAMES or len(m["feature_names"]) != F:
-        errors.append("feature schema is not the fixed F=25 L1+trades schema")
+        errors.append(f"feature schema does not match common.FEATURE_NAMES (F={F})")
     sp = m["splits"]
     gap = cfg["splits"]["gap_days"]
-    from datetime import date
+    from datetime import date, timedelta
     def dd(s): return date.fromisoformat(s)
-    if not (dd(max(sp["train"])) < dd(min(sp["val"])) - pd.Timedelta(days=gap - 1) - pd.Timedelta(days=0)):
+    if not (dd(max(sp["train"])) < dd(min(sp["val"])) - timedelta(days=gap - 1)):
         errors.append("split leakage: train/val gap too small")
-    if not (dd(max(sp["val"])) < dd(min(sp["test"])) - pd.Timedelta(days=gap - 1)):
+    if not (dd(max(sp["val"])) < dd(min(sp["test"])) - timedelta(days=gap - 1)):
         errors.append("split leakage: val/test gap too small")
     if (dd(min(sp["val"])) - dd(max(sp["train"]))).days <= gap or (dd(min(sp["test"])) - dd(max(sp["val"]))).days <= gap:
         errors.append(f"gap of {gap} day(s) not respected between blocks")

@@ -17,8 +17,47 @@ import numpy as np
 import pandas as pd
 from scipy.signal import lfilter
 
-from ai_models.common import STEP_MS, STORAGE
+from ai_models.common import DEPTH_BANDS_BP, N_LEVELS, STEP_MS, STORAGE
 from ai_models.data.replay import date_range, day_start_ms, finalize_replay_frame, write_day
+
+
+def _cont_ofi(px: np.ndarray, qty: np.ndarray, bid: bool) -> np.ndarray:
+    """Cont et al. per-level OFI between consecutive steps (0 on the first step)."""
+    po, qo, pn, qn = px[:-1], qty[:-1], px[1:], qty[1:]
+    e = (np.where(pn >= po, qn, 0.0) - np.where(pn <= po, qo, 0.0)) if bid else (np.where(pn >= po, qo, 0.0) - np.where(pn <= po, qn, 0.0))
+    return np.r_[0.0, e]
+
+
+def _synth_depth(rng, bid, ask, bq1, aq1, tick, logimb) -> dict:
+    """SYNTHETIC levels 2..5 (tick-spaced with random gaps, thicker away from the touch), cumulative depth bands (levels 1-5 then the
+    level-5 size repeated per tick beyond it) and Cont OFI from the synthetic levels. Not real depth."""
+    n = len(bid)
+    out: dict = {}
+    px = {"bid": [bid], "ask": [ask]}
+    qt = {"bid": [bq1], "ask": [aq1]}
+    for k in range(1, N_LEVELS):
+        step = tick * (1 + rng.poisson(0.6, n))
+        px["bid"].append(px["bid"][-1] - step)
+        px["ask"].append(px["ask"][-1] + step)
+        grow = 1.0 + 0.25 * k
+        sign = 0.5 * logimb
+        qt["bid"].append(np.round(bq1 * grow * np.exp(0.35 * rng.standard_normal(n) + 0.3 * sign), 3))
+        qt["ask"].append(np.round(aq1 * grow * np.exp(0.35 * rng.standard_normal(n) - 0.3 * sign), 3))
+    for sd in ("bid", "ask"):
+        for k in range(2, N_LEVELS + 1):
+            out[f"{sd}_px{k}"] = px[sd][k - 1]
+            out[f"{sd}_qty{k}"] = qt[sd][k - 1]
+    mid = (bid + ask) / 2.0
+    for sd in ("bid", "ask"):
+        dist = [np.abs(px[sd][k] - mid) / mid * 1e4 for k in range(N_LEVELS)]
+        for x, name in zip(DEPTH_BANDS_BP, ("05bp", "1bp", "2bp", "5bp")):
+            tot = sum(np.where(dist[k] <= x, qt[sd][k], 0.0) for k in range(N_LEVELS))
+            extra = np.maximum(np.floor((x - dist[-1]) * mid / 1e4 / tick), 0.0)        # unseen levels beyond level 5
+            out[f"{sd}_dep_{name}"] = tot + extra * qt[sd][-1] * (dist[-1] <= x)
+    ob = [_cont_ofi(px["bid"][k], qt["bid"][k], True) + _cont_ofi(px["ask"][k], qt["ask"][k], False) for k in range(N_LEVELS)]
+    out["ofi_l1"] = ob[0]
+    out["ofi_l5"] = sum(ob)
+    return out
 
 
 def gen_day(d: str, start_price: float, hours: float, tick: float, seed: int) -> tuple[pd.DataFrame, float]:
@@ -55,6 +94,7 @@ def gen_day(d: str, start_price: float, hours: float, tick: float, seed: int) ->
     base = np.exp(0.6 * rng.standard_normal(n))
     bid_qty = np.round(2.0 * base * np.exp(0.5 * logimb), 3)
     ask_qty = np.round(2.0 * base * np.exp(-0.5 * logimb), 3)
+    lvl = _synth_depth(rng, bid, ask, bid_qty, ask_qty, tick, logimb)
     mean_sz = 0.15
     buy_vol = np.where(buys > 0, rng.gamma(np.maximum(buys, 1) * 1.0, mean_sz), 0.0)
     sell_vol = np.where(sells > 0, rng.gamma(np.maximum(sells, 1) * 1.0, mean_sz), 0.0)
@@ -77,6 +117,7 @@ def gen_day(d: str, start_price: float, hours: float, tick: float, seed: int) ->
         "trade_vol": tot, "trade_buy_vol": buy_vol, "trade_sell_vol": sell_vol,
         "last_px": last_px, "vwap": vw, "stale_ms": np.zeros(n, dtype=np.int32),
         "gap_flag": np.zeros(n, dtype=bool), "trade_min_px": tmin, "trade_max_px": tmax,
+        **lvl,
     })
     return finalize_replay_frame(df), float(pstar[-1])
 
@@ -86,10 +127,10 @@ def generate(out_dir: Path, symbol: str, start: str, end: str, hours: float, bas
     paths, price = [], base_price
     for d in date_range(start, end):
         df, price = gen_day(d, price, hours, tick, seed)
-        paths.append(write_day(df, out_dir, symbol, d, {"synthetic": True, "generator": "ai_models.data.synthetic", "seed": seed}))
+        paths.append(write_day(df, out_dir, symbol, d, {"synthetic": True, "venue": "synthetic", "levels": N_LEVELS, "generator": "ai_models.data.synthetic", "seed": seed}))
     man = out_dir / symbol / "MANIFEST.json"
     man.write_text(json.dumps({"synthetic": True, "WARNING": "SYNTHETIC DATA - not a real market", "symbol": symbol, "start": start,
-                               "end": end, "hours_per_day": hours, "seed": seed, "tick": tick}, indent=2))
+                               "end": end, "levels": N_LEVELS, "hours_per_day": hours, "seed": seed, "tick": tick}, indent=2))
     return paths
 
 

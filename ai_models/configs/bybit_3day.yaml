@@ -1,0 +1,26 @@
+# Bybit 3-day compute budget (merged over btc_bybit_default.yaml): BTCUSDT 2023-06-01..2023-06-22 = 12 train / 1 gap / 3 val / 1 gap / 5 test days.
+# Window order check: 12+1+3+1+5 = 22 days. One calm window only: results carry a regime-dependence warning.
+# Fees (Bybit linear perp VIP0 maker 0.02% = 2 bp, taker 0.055% = 5.5 bp) are UNVERIFIED; run the fee sensitivity at 0, 1, 2 bp.
+run_name: bybit_3day
+data:
+  symbol: BTCUSDT
+  start: "2023-06-01"
+  end: "2023-06-22"
+splits: {train_days: 12, val_days: 3, test_days: 5, gap_days: 1}
+signals:
+  train_stride: 4
+  oof_folds: 3
+  embargo_steps: 172800
+encoder:
+  max_train_windows: 150000
+  max_val_windows: 50000
+  epochs: 6
+  patience: 2
+policy:
+  steps: 150000
+  utd: 0.25
+  buffer_size: 150000
+  eval_every: 25000
+  checkpoint_every: 25000
+# Ladder seeds (if time is short): python -m ai_models.train.run_pipeline --config bybit_3day.yaml --only ladder --ladder E1,E2,E2p,E3,E4,E5 --ladder-seeds 0,1,2 --ladder-multiseed E1,E4,E5
+# (other entries run seed 0 only).

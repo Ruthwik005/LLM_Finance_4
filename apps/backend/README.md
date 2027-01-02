@@ -36,10 +36,10 @@ Real admins: `python -m dealer.cli create-admin --email you@example.com` (prompt
 |---|---|
 | `python -m dealer.cli seed` | create schema, house capital (1,000,000 VUSD), opening inventory, demo users (idempotent) |
 | `python -m dealer.cli make-demo-data [--out DIR] [--seed N]` | write deterministic SYNTHETIC replay parquet (`artifacts/replay/`) |
-| `python -m dealer.cli import-binance --symbol BTCUSDT --date 2023-06-01 [--book-file ZIP --trades-file ZIP]` | convert data.binance.vision futures `bookTicker` + `aggTrades` (downloads them unless local zips are given) into the replay format on a 500 ms grid. Importing real data replaces the synthetic files in the output directory. |
+| `python -m dealer.cli import-bybit --symbol BTCUSDT --date 2023-06-01 [--src DIR] [--out DIR]` | register Bybit linear-perp replay files written by the `ai_models` converter (`python -m ai_models.data.convert_bybit ... --backend-out artifacts/replay`: ob500 rebuilt on the 500 ms grid, trades, 5 book levels). Validates the 5-level columns and updates `manifest.json`. Importing real data replaces the synthetic files in the output directory. |
 | `python -m dealer.cli create-admin --email E [--password P] [--name N]` | create an admin |
 
-Replay file format (`artifacts/replay/`): `{SYM}_{YYYY-MM-DD}.parquet` (`ts_ms,bid,ask,bid_qty,ask_qty`, regular 500 ms grid,
+Replay file format (`artifacts/replay/`): `{SYM}_{YYYY-MM-DD}.parquet` (`ts_ms,bid,ask,bid_qty,ask_qty` = level 1, plus `bid_px2..5,bid_qty2..5,ask_px2..5,ask_qty2..5`; optional `ofi_l1,ofi_l5` and `bid_dep_*/ask_dep_*` bands; regular 500 ms grid,
 first 7200 rows = visible pre-roll history) and `{SYM}_{date}_trades.parquet` (`ts_ms,price,qty,side`), plus `manifest.json`.
 Each date is one session; the session order is a seeded permutation.
 
@@ -64,9 +64,9 @@ Each date is one session; the session order is a seeded permutation.
 ```
 dealer/
   main.py            FastAPI app, error envelope, lifespan (store -> engine -> ws hub)
-  cli.py             seed / make-demo-data / import-binance / create-admin
+  cli.py             seed / make-demo-data / import-bybit / create-admin
   config.py db.py models.py money.py errors.py security.py instruments.py
-  market/            store.py (parquet replay, candles <= clock, features, news), demo.py (synthetic), binance.py
+  market/            store.py (parquet replay, candles <= clock, features, news), demo.py (synthetic), bybit.py (importer)
   quoter/            rule.py (FOIC + LTIIC, bp-based), model.py (ai_models.serving adapter, worker thread, timeout)
   engine/            core.py (single-writer engine), ledger.py (double entry + reconcile), explain.py (templates)
   api/               auth.py trader.py admin.py ws.py deps.py schemas.py serializers.py
@@ -128,9 +128,11 @@ the three symbols concurrently on worker threads (event-loop lag stays below 2 m
   lock. If a timed-out call is still running, the next step does not queue behind it: that symbol falls back immediately
   (`model busy: previous inference still running`). Rolling state is reset on every session change and replay restart.
 * **State** sent to `predict()`: the contract scalars (bp units; `vol_1m_bp` is the 1-minute volatility) plus `window` = last 120
-  rows of the 25 `ai_models` training features computed by the same `ai_models.features.builder` code path over the replay grid
-  (so nothing is mean-filled except `log_quote_upd_20`, which the replay grid cannot provide) and `feature_names`.
-  If `ai_models.features.builder` cannot be imported the window falls back to the 8 contract features. `serving/quoter.py`
+  rows of the `len(FEATURE_NAMES)` (45) `ai_models` training features computed by the shared
+  `ai_models.features.builder.compute_features` over the replay grid (from the 5 book levels, trades, depth bands and OFI)
+  and `feature_names`. If that window cannot be built (ai_models not importable, replay data without levels 2-5, feature
+  error) the symbol is flagged `degraded` (reason in the state dict and the quote's fallback reason) and the RULE quoter is
+  used: the backend never falls back to an 8-feature or mean-filled window. `serving/quoter.py`
   converts `vol_1m_bp` to the training per-step unit (divide by sqrt(120)) and accepts contract names in a window.
 * **Validation**: non-dict, missing/NaN/inf outputs, exceptions and >`model_timeout_ms` (10..1000) answers fall back to the FOIC
   rule quoter for that step (`mode: "fallback"`, reason in `/admin/quotes/live` and in the stored explanation, `fallback_count`).

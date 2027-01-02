@@ -1,4 +1,4 @@
-"""python -m dealer.cli {seed,make-demo-data,import-binance,create-admin}"""
+"""python -m dealer.cli {seed,make-demo-data,import-bybit,create-admin}"""
 from __future__ import annotations
 
 import argparse
@@ -15,11 +15,11 @@ def cmd_make_demo_data(a) -> None:
     print(f"wrote {len(files)} SYNTHETIC demo files to {out} (not real market data)")
 
 
-def cmd_import_binance(a) -> None:
+def cmd_import_bybit(a) -> None:
     from .config import settings
-    from .market.binance import download_and_convert
+    from .market.bybit import import_bybit
     out = Path(a.out) if a.out else settings.replay_dir
-    files = download_and_convert(a.symbol, a.date, out, a.book_file, a.trades_file)
+    files = import_bybit(a.symbol, a.date, out, a.src)
     print("wrote", *[str(f) for f in files], sep="\n  ")
 
 
@@ -70,10 +70,10 @@ def main() -> None:
     s2 = sp.add_parser("make-demo-data", help="generate deterministic SYNTHETIC replay parquet")
     s2.add_argument("--out"); s2.add_argument("--seed", type=int, default=7)
     s2.set_defaults(fn=cmd_make_demo_data)
-    s3 = sp.add_parser("import-binance", help="convert Binance bookTicker+aggTrades into replay parquet")
+    s3 = sp.add_parser("import-bybit", help="import Bybit ob500 + trades (via the ai_models converter) into backend replay parquet with 5 book levels")
     s3.add_argument("--symbol", required=True, help="e.g. BTCUSDT"); s3.add_argument("--date", required=True)
-    s3.add_argument("--out"); s3.add_argument("--book-file"); s3.add_argument("--trades-file")
-    s3.set_defaults(fn=cmd_import_binance)
+    s3.add_argument("--out"); s3.add_argument("--src", help="converter --backend-out directory to import from (default: artifacts/replay)")
+    s3.set_defaults(fn=cmd_import_bybit)
     s4 = sp.add_parser("create-admin", help="create an admin user")
     s4.add_argument("--email", required=True); s4.add_argument("--password"); s4.add_argument("--name", default="Admin")
     s4.set_defaults(fn=cmd_create_admin)

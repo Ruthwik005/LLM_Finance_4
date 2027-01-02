@@ -72,12 +72,14 @@ def main() -> None:
     ap.add_argument("--skip-tune", action="store_true")
     ap.add_argument("--tune-only", action="store_true", help="tune the rule experts on VAL, write eval/expert_params.json and exit (run BEFORE policy training: LTIIC is the BC teacher)")
     ap.add_argument("--split", default="test", choices=["val", "test"])
+    ap.add_argument("--out-tag", default="", help="write results to <run>/eval_<tag>/ instead of <run>/eval/ (used by `make fee-sweep`: --set env.fee_bp=X)")
     a = ap.parse_args()
     cfg = config_from_args(a)
     seed_everything(cfg["seed"]); set_threads(cfg)
-    out = run_dir(cfg, "eval")
+    base = run_dir(cfg, "eval")
+    out = run_dir(cfg, f"eval_{a.out_tag}") if a.out_tag else base
     val = EnvData(cfg, "val")
-    ex_p = out / "expert_params.json"
+    ex_p = base / "expert_params.json"
     if a.skip_tune and ex_p.exists():
         experts = read_json(ex_p)
     else:

@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from ai_models.common import (add_common_args, config_from_args, feature_hash, get_device, read_json, run_dir, seed_everything,
+from ai_models.common import (add_common_args, check_scaler, config_from_args, feature_hash, get_device, read_json, run_dir, seed_everything,
                               set_threads, stable_hash, write_json)
 from ai_models.env.data import EnvData
 from ai_models.env.mm_env import VecMMEnv
@@ -76,6 +76,7 @@ def main() -> None:
     ap.add_argument("--fill-mode", default=None)
     a = ap.parse_args()
     cfg = config_from_args(a)
+    check_scaler(run_dir(cfg, "features", create=False))
     pc = cfg["policy"]
     if a.algo:
         pc["algo"] = a.algo

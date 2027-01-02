@@ -15,7 +15,7 @@ Subset of `docs/PROJECT_PLAN.md` (sections 4, 6, 9, 10) with pinned shapes. If t
 - Seed users created by `python -m dealer.cli seed` (documented in README, local demo only): trader `demo@dealer.local` / `Demo@12345` (virtual funds 100000 VUSD), admin `admin@dealer.local` / `Admin@12345`.
 - Database: SQLAlchemy 2.x. `DATABASE_URL` env; default `sqlite:///./dealer.db` (WAL mode), Postgres supported by URL. Money columns `Numeric(24,8)`. A single engine task is the only writer of trading state; one DB transaction per command containing state change + ledger rows + engine event + explanation row.
 - Instruments: `BTC`, `ETH`, `SOL` (crypto shown as instruments; UI must label them honestly, e.g. a small "crypto" tag, and the persistent badge "SIMULATION · VIRTUAL MONEY"). Market data = replay of a historical/synthetic book stepped every 500 ms of replay time; wall-clock rate = `speed` (1x default, 1 to 20).
-- Demo data: `python -m dealer.cli make-demo-data` generates deterministic synthetic replay parquet into `artifacts/replay/`; `python -m dealer.cli import-binance --symbol BTCUSDT --date 2023-06-01` converts real data.binance.vision bookTicker+aggTrades into the same format (documented in `ai_models/README.md` too). If no real data is present the backend auto-generates demo data on first start. Never claim synthetic data is real.
+- Demo data: `python -m dealer.cli make-demo-data` generates deterministic synthetic replay parquet into `artifacts/replay/`; `python -m dealer.cli import-bybit --symbol BTCUSDT --date 2023-06-01` registers real Bybit linear-perp replay files (ob500 rebuilt to a 500 ms grid with 5 book levels, written by the `ai_models` converter `--backend-out`) in the same format (documented in `ai_models/README.md` too). If no real data is present the backend auto-generates demo data on first start. Never claim synthetic data is real.
 
 ## Quote object (used everywhere)
 ```
@@ -33,7 +33,7 @@ Version increments only when the quote changes. A level's `size` shrinks as fill
 - `user` = `{id, email, display_name, role, created_at_ms}`.
 
 ### Market (trader, logged in)
-- `GET /instruments` -> `[{symbol,name,kind:"crypto",tick,lot,price_dp,qty_dp,max_order_qty,min_notional,status:"open"|"paused"|"halted"}]`
+- `GET /instruments` -> `[{symbol,name,kind:"crypto",tick,lot,price_dp,qty_dp,max_order_qty,min_notional,status:"open"|"paused"|"halted",data_available:boolean}]`. `data_available=false` means the loaded replay has no file for that symbol (e.g. ETH/SOL with a BTC-only Bybit dataset): its quote is halted with an empty book and order placement returns 409 `MARKET_UNAVAILABLE`.
 - `GET /replay/clock` -> `{display_ts_ms, session_label, status:"running"|"paused"|"halted"|"closed", speed, market_open:true}`
 - `GET /market/{sym}` -> `{symbol, ltp, prev_close, change, change_pct, day_high, day_low, volume, quote:<Quote>, as_of_seq}`
 - `GET /market/{sym}/candles?tf=1m|5m|15m&limit=300` -> `[{t,o,h,l,c,v}]` oldest first, never later than the replay clock.
@@ -99,6 +99,8 @@ class ModelQuoter:
 #     has_news(0/1 = count_30m>0), news_max_abs (max |score| in last 30 min), news_on(0/1). Headlines visible from published+60 s.
 #     Older states with only news_score+has_news are still accepted. Scores are synthetic/illustrative in the demo backend.
 #   plus "window": list of the last 120 feature vectors (optional, for the encoder), "feature_names": [...]
+#     (window = the F = len(ai_models FEATURE_NAMES) = 45 training features; when it cannot be built the state carries
+#      "degraded": "<reason>" instead, no window is sent, and the backend uses the rule quoter (mode "fallback"))
 # returns:
 #   {"center_bp": float, "half_spread_bp": float, "bid_split": float in [0,1], "ask_split": float in [0,1],
 #    "signals": {"10s":{"up":p,"flat":p,"down":p},"1m":{..},"2m":{..},"5m":{..}} (optional)}
@@ -107,3 +109,6 @@ Backend clamps outputs (spread >= 1 tick, |center| <= max_distance_bp, splits in
 
 ## Design requirements (web)
 Dark-first fintech look with a polished light theme; responsive (phones stack, ticket becomes a bottom sheet); permanent "SIMULATION · VIRTUAL MONEY" badge; Buy blue / Sell red plus words; flashing price ticks (green/red), depth ladder of the 2+2 quote levels with size bars, countdown ring for quote validity, skeleton loaders, empty states with guidance, toasts, stale-connection banner, keyboard shortcuts (B, S, Esc), first-run guided tour, accessible (labels, focus rings, contrast). Trader never sees AI inventory, predictions or profit. Own brand name and logo (do not copy Zerodha/Groww branding): product name **"Quoteo"**.
+
+## Data-source labels
+`data_source` (market/status payloads) is `"real Bybit data"` when the replay manifest has `synthetic=false` and a Bybit venue, else `"synthetic demo data"`. `/admin/overview` status also carries `data_synthetic` (bool) and `symbols_with_data` (list of symbols that have replay files).

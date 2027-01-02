@@ -39,10 +39,12 @@ On first start the backend generates **synthetic** demo market data if none exis
 
 ## Models
 
-The app runs with a rule-based quoter out of the box. To train and plug in AI models, follow [`ai_models/README.md`](ai_models/README.md) (datasets in [`ai_models/DATASETS.md`](ai_models/DATASETS.md)); exported models appear in the admin Model Centre and fall back to the rule quoter on timeout or bad output.
+The app runs with a rule-based quoter out of the box. To train and plug in AI models, follow [`ai_models/README.md`](ai_models/README.md) section 2 (exact 3-day command list; datasets in [`ai_models/DATASETS.md`](ai_models/DATASETS.md)); exported models appear in the admin Model Centre and fall back to the rule quoter on timeout or bad output.
 
 ## Honest status
 
 - The shipped smoke model only proves the pipeline works end to end; it has no trading skill.
-- On one week of real Binance data a small 10-second direction signal exists; nothing reliable beyond a minute. No policy has been trained on real data yet.
-- Crypto instruments are shown in the stock-style UI because free tick-level order-book data is available for them; the news dataset is stock news and is treated as illustrative.
+- Market data is **Bybit only** (linear USDT perps; `ob500` order book with 5 levels plus trades, 45 features). The free Bybit archives carry no licence text: treat them as private research data and read Bybit's terms.
+- A first real run on 22 BTCUSDT days found learned policies did NOT beat the tuned LTIIC rule, every quoter lost money even at zero fees (fill rate 0.6-1%, mostly adverse fills; the 2 / 5.5 bp VIP0 fees are UNVERIFIED and would only make it worse), the encoder gave no gain over a linear probe, the 10 s signal score is inflated by the 0 bp flat class, and the dealer gate passes on a synthetic simulator only. Treat these as results to re-check on your own run, not guarantees.
+- Only FinBERT (news scoring, frozen) is pretrained; everything else trains from scratch.
+- Crypto instruments are shown in the stock-style UI because free Bybit order-book data is available for them; the news dataset is stock news and is treated as illustrative.

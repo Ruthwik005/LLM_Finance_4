@@ -87,7 +87,7 @@ export default function Stock() {
               {live && <QuoteRing quote={live.quote} />}
             </div>
             <div className="py-2">{live ? <DepthLadder quote={live.quote} dp={dp} onPick={open} /> : <div className="space-y-2 p-4">{[0, 1, 2, 3, 4].map((k) => <Skel key={k} className="h-9" />)}</div>}</div>
-            {live?.quote.halted && <p className="mx-4 mb-4 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">Trading is halted by the market operator.</p>}
+            {live?.quote.halted && <p className="mx-4 mb-4 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">{ins?.data_available === false ? `No market data for ${symbol} in the loaded replay dataset. Trading is unavailable for this instrument.` : 'Trading is halted by the market operator.'}</p>}
           </section>
           <section className="card overflow-hidden" aria-label="Headlines">
             <div className="flex items-center justify-between border-b border-line/60 px-4 py-3"><h2 className="flex items-center gap-2 font-bold"><Newspaper size={16} className="text-brand2" />Headlines</h2><button onClick={() => setWhy(true)} className="flex items-center gap-1 text-xs text-muted hover:text-fg"><HelpCircle size={13} />Why am I seeing this?</button></div>

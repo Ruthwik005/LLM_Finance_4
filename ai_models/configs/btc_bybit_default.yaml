@@ -1,6 +1,6 @@
-# Default research config: BTCUSDT USD-M perpetual, L1 + trades, 500 ms steps (PROJECT_PLAN sections 3, 5).
+# Default research config: BTCUSDT Bybit linear USDT perpetual, 5-level book (ob500 source) + trades, 500 ms steps (PROJECT_PLAN sections 3, 5).
 # Every other config is merged OVER this file (deep merge). Paths are relative to ai_models/storage/.
-run_name: btc_l1
+run_name: btc_bybit
 seed: 0
 threads: 0            # 0 = auto (min(8, cpus))
 device: auto          # auto | cpu | cuda
@@ -11,7 +11,10 @@ data:
   tick_size: 0.1
   start: "2023-06-01"
   end: "2023-07-30"
-  raw_dir: raw/binance/um
+  venue: bybit
+  levels: 5
+  book_topic: ob500
+  raw_dir: raw/bybit/linear
   replay_dir: replay          # real data. Synthetic data uses replay_synthetic (never mixed)
   synthetic: false
   synthetic_gen: {hours_per_day: 24, base_price: 27000.0, seed: 0}
@@ -80,7 +83,8 @@ env:                          # market-making env, all prices in bp of mid (plan
   episode_steps: 3600         # 30 min
   warmup_steps: 1500
   latency_steps: 1            # quotes go live 1 step (500 ms) after the decision
-  fill_mode: snapshot_approx  # snapshot_approx | conservative | dealer_flow
+  fill_mode: snapshot_approx  # snapshot_approx | conservative | dealer_flow | queue_aware (HEURISTIC queue model from displayed 5-level depth, no order ids exist)
+  queue_cancel_frac: 0.3      # queue_aware only: assumed share of displayed size ahead of us that cancels before trading; sweep it (0, 0.3, 0.6)
   max_inventory: 4.0          # Zmax in base units (BTC)
   inv_threshold_frac: 0.4     # Z_thr = 0.4 Zmax: one-sided quoting beyond this
   volume_per_side_frac: 0.2   # total quoted size per side = 0.2 Zmax
@@ -89,7 +93,7 @@ env:                          # market-making env, all prices in bp of mid (plan
   max_spread_bp: 10.0
   min_spread_bp: 0.5          # also at least 1 tick
   level2_gap_bp: 0.5          # level 2 is max(1 tick, 0.5 bp) further than level 1
-  fee_bp: 0.0                 # charged on filled notional, bp. Binance USD-M VIP0 maker is 2.0, taker 5.0; 0 assumes a maker-rebate programme. Always run a fee sensitivity
+  fee_bp: 0.0                 # charged on filled notional, bp. Bybit linear perp VIP0 maker 2.0, taker 5.5 (UNVERIFIED, check the current fee schedule); 0 assumes a maker-rebate programme. Always run a fee sensitivity at 0, 1, 2 bp
   reward_mode: mtm            # mtm = delta mark-to-market - fees - penalties (plan) | markout = fills revalued at mid(t+markout_steps) (lower variance)
   markout_steps: 20
   inv_penalty_bp: 0.05        # eta: bp of N_ref per step when |z| > Z_thr, scaled by |z|/Zmax

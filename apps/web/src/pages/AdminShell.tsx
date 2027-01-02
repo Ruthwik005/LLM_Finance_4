@@ -40,6 +40,7 @@ export default function AdminShell() {
             <div className="lg:hidden"><Logo size={24} tag="ADMIN" /></div>
             <div className="hidden items-center gap-2 sm:flex">
               <span className={clsx('chip', halted ? 'border-neg/50 bg-neg/15 text-neg' : 'border-pos/40 bg-pos/10 text-pos')}><span className={clsx('h-1.5 w-1.5 rounded-full', halted ? 'bg-neg' : 'bg-pos animate-pulseDot')} />{halted ? 'HALTED' : ov.data?.status.replay_status === 'paused' ? 'PAUSED' : 'LIVE'}</span>
+              {ov.data?.status.data_source && <span className={clsx('chip', ov.data.status.data_synthetic ? 'border-neg/50 bg-neg/10 text-neg' : 'border-pos/40 bg-pos/10 text-pos')} title="Source of the replayed order book">{ov.data.status.data_source}</span>}
               <span className="chip border-line text-muted">quoter: {ov.data?.status.quoter_mode?.toUpperCase() ?? '—'} · {ov.data?.status.model_version ?? ''}</span>
             </div>
             <div className="ml-auto flex items-center gap-2">

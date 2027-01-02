@@ -5,7 +5,7 @@
     python -m ai_models.train.train_encoder --init-from path/to/encoder.pt --lr-scale 0.3          # FINE-TUNE an existing encoder
 Leakage guard: the encoder trains only on the first `train_frac_of_train` (60%) of train rows; the policy later trains on the last
 40% (+embargo), so the policy never sees embeddings produced by a network that was fit on the same rows.
-Stop rule: a linear probe on the same 25 features is compared by val macro-F1 at H=120 steps (embedding must win by >= 0.01).
+Stop rule: a linear probe on the same F features is compared by val macro-F1 at H=120 steps (embedding must win by >= 0.01).
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import f1_score
 from torch import nn
 
-from ai_models.common import (F, HORIZONS, add_common_args, config_from_args, feature_hash, get_device, read_json, run_dir,
+from ai_models.common import (check_scaler, F, HORIZONS, add_common_args, config_from_args, feature_hash, get_device, read_json, run_dir,
                               seed_everything, set_threads, stable_hash, write_json)
 from ai_models.models.encoder import build_encoder
 
@@ -86,6 +86,7 @@ def main() -> None:
     seed_everything(cfg["seed"]); set_threads(cfg)
     device = get_device(cfg)
     fdir, odir = run_dir(cfg, "features", create=False), run_dir(cfg, a.out_name)
+    check_scaler(fdir)
     L = ec["seq_len"]
     Xtr, str_, vtr, ytr = load(fdir, "train")
     Xva, sva, vva, yva = load(fdir, "val")
@@ -141,7 +142,7 @@ def main() -> None:
                 print("early stop"); break
     ck = torch.load(odir / "encoder.pt", map_location=device, weights_only=False)
     model.load_state_dict(ck["state"])
-    # linear probe on the SAME 25 features (stop rule)
+    # linear probe on the SAME F features (stop rule)
     sub = tr_ends_all[:: max(1, len(tr_ends_all) // 30000)]
     ok = ytr[sub, 1] >= 0
     probe = LogisticRegression(max_iter=300).fit(np.asarray(Xtr[sub[ok]]), ytr[sub[ok], 1])

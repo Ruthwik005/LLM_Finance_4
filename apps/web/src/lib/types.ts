@@ -1,11 +1,11 @@
 export type Side = 'BUY' | 'SELL'
 export type OType = 'MARKET' | 'LIMIT'
 export interface User { id: string; email: string; display_name: string; role: 'trader' | 'admin'; created_at_ms: number }
-export interface Instrument { symbol: string; name: string; kind: 'crypto'; tick: string; lot: string; price_dp: number; qty_dp: number; max_order_qty: string; min_notional: string; status: 'open' | 'paused' | 'halted' }
+export interface Instrument { symbol: string; name: string; kind: 'crypto'; tick: string; lot: string; price_dp: number; qty_dp: number; max_order_qty: string; min_notional: string; status: 'open' | 'paused' | 'halted'; data_available?: boolean }
 export interface Level { price: string; size: string }
 export interface Quote { version: number; symbol: string; valid_until_ms: number; mid: string; bids: Level[]; asks: Level[]; mode: 'rule' | 'model' | 'fallback'; halted: boolean }
 export interface Snapshot { symbol: string; ltp: string; prev_close: string; change: string; change_pct: string; day_high: string; day_low: string; volume: string; quote: Quote; as_of_seq: number }
-export interface Clock { display_ts_ms: number; session_label: string; status: 'running' | 'paused' | 'halted' | 'closed'; speed: number; market_open: boolean }
+export interface Clock { display_ts_ms: number; session_label: string; status: 'running' | 'paused' | 'halted' | 'closed'; speed: number; market_open: boolean; data_source?: string }
 export interface Candle { t: number; o: number; h: number; l: number; c: number; v: number }
 export interface MTrade { t_ms: number; price: string; qty: string; side: 'buy' | 'sell' }
 export interface NewsItem { id: string; headline: string; source: string; published_ms: number; sentiment: { label: 'positive' | 'negative' | 'neutral'; score: string }; illustrative: true }
@@ -21,7 +21,7 @@ export interface StatementRow { t_ms: number; type: string; amount: string; bala
 export interface TradeDetail { fill_id: string; order_id: string; symbol: string; side: 'buy' | 'sell' | 'BUY' | 'SELL'; qty: string; price: string; fee: string; t_ms: number; quote_seen: Quote; plain_text: string }
 export interface Alert { id: string | number; severity: 'info' | 'warn' | 'warning' | 'critical'; title?: string; detail?: string; kind?: string; message?: string; t_ms: number; acked?: boolean }
 export interface InvRow { symbol: string; qty: string; avg_cost: string; mark: string; value: string; limit_min: string; limit_max: string; unrealised?: string; utilisation_pct?: string }
-export interface AdminOverview { net_profit: string; spread_earned: string; inventory_effect: string; fees: string; restock_cost: string; unexplained: string; equity: string; cash: string; inventory: InvRow[]; fills_today: number; volume_today: string; status: { quoter_mode: 'model' | 'rule'; model_version: string; kill_switch: boolean; replay_status: string; data_age_ms: number; fallback_count: number }; alerts: Alert[]; series: { t: number[]; net_profit: string[]; inventory: string[] } }
+export interface AdminOverview { net_profit: string; spread_earned: string; inventory_effect: string; fees: string; restock_cost: string; unexplained: string; equity: string; cash: string; inventory: InvRow[]; fills_today: number; volume_today: string; status: { quoter_mode: 'model' | 'rule'; model_version: string; kill_switch: boolean; replay_status: string; data_age_ms: number; fallback_count: number; data_source?: string; data_synthetic?: boolean; symbols_with_data?: string[] }; alerts: Alert[]; series: { t: number[]; net_profit: string[]; inventory: string[] } }
 export interface AdminInventory { items: InvRow[]; series: { t_ms: number; qty: string; value: string }[]; restocks: { t_ms: number; kind: string; qty: string; price: string; fee: string; cost: string }[] }
 export interface PnlRow { label: string; spread_earned: string; inventory_effect: string; fees: string; restock_cost: string; net: string }
 export interface AdminPnl { rows: PnlRow[]; total: PnlRow & { unexplained?: string; ledger_net?: string }; drawdown_pct: string; series: { t_ms: number; net: string }[] }

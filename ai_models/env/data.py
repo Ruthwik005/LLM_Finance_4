@@ -19,6 +19,10 @@ class EnvData:
         self.mid, self.bid_px, self.ask_px = ld("mid"), ld("bid_px"), ld("ask_px")
         self.tmin, self.tmax = ld("trade_min_px"), ld("trade_max_px")
         self.buy_vol, self.sell_vol = ld("trade_buy_vol"), ld("trade_sell_vol")
+        self._arrays_dir = a
+        self.lvl = None                                         # optional 5-level book arrays, only for the queue_aware fill heuristic
+        if cfg["env"].get("fill_mode") == "queue_aware":
+            self.load_levels()
         m = np.load(fdir / "meta.npz")
         self.ts, self.seg, self.gap, self.valid = m["ts_ms"], m["seg"], m["gap"], m["valid"]
         self.n = len(self.mid)
@@ -49,3 +53,12 @@ class EnvData:
         fut = np.minimum(i + 120, self.n - 1)
         self.fut_ret_120 = np.where(self.seg[fut] == self.seg, self.mid[fut] / self.mid - 1.0, 0.0)  # dealer-flow simulator ONLY
         self.day_idx = m["day_idx"]
+
+    def load_levels(self) -> None:
+        a = self._arrays_dir
+        need = [f"{s}_{k}{i}" for i in range(2, 6) for s in ("bid", "ask") for k in ("px", "qty")] + ["bid_dep_5bp", "ask_dep_5bp"]
+        if not all((a / f"{k}.npy").exists() for k in need):
+            raise ValueError("fill_mode=queue_aware needs level/depth arrays; rebuild features from a Bybit replay with 5 levels")
+        ld = lambda k: np.asarray(np.load(a / f"{k}.npy"))  # noqa: E731
+        self.lvl = {k: ld(k) for k in need}
+        self.lvl.update({"bid_px1": self.bid_px, "ask_px1": self.ask_px, "bid_qty1": ld("bid_qty"), "ask_qty1": ld("ask_qty")})

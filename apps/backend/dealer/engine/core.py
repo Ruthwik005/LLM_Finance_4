@@ -455,7 +455,10 @@ class Engine:
               "ret_5m_bp": float(f[5]), "vol_1m_bp": float(f[6]), "flow_imbalance_10s": float(f[7]),
               "inventory_norm": float(inv / zmax) if zmax > 0 else 0.0,
               "cash_norm": float(max(0, min(2, hs_cash / cap))), "target_norm": float(self.L("target_pct")), **nf}
-        if window:
+        why = self.store.window_degraded(self.sess, sym)
+        if why:
+            st["degraded"] = why
+        elif window:
             names, win = self.store.model_window(self.sess, sym, i, 120)
             st["window"] = win.tolist()
             st["feature_names"] = names
@@ -482,6 +485,8 @@ class Engine:
             halted, halt_reason = True, "kill switch"
         elif self.es["risk_halt"]:
             halted, halt_reason = True, self.es["risk_halt"]
+        elif sym not in self.sess.data:
+            halted, halt_reason = True, f"no market data: {sym} has no replay file in this dataset"
         elif rd is None or data_age > int(self.limits["stale_data_ms"]):
             halted, halt_reason = True, f"stale market data ({data_age} ms)"
         mid_prev = self.mark(sym)
@@ -656,11 +661,14 @@ class Engine:
         self._refresh_house_cache(s)
         rows = self._rows()
         for sym in SYMBOLS:
-            age = self.store.data_age_ms(self.sess, sym, self.es["idx"])
+            has = sym in self.sess.data
+            age = self.store.data_age_ms(self.sess, sym, self.es["idx"]) if has else 0
             if first and rows[sym] is not None:
                 self.acc["last_mid"].setdefault(sym, rows[sym]["mid"])
             rec = self._build_quote(s, sym, rows[sym], model_results.get(sym), age)
-            self.meters["data_age_ms"] = max(self.meters["data_age_ms"], age) if sym != SYMBOLS[0] else age
+            if has:      # symbols with no replay file do not count as "stale" data
+                first_sym = next(x for x in SYMBOLS if x in self.sess.data)
+                self.meters["data_age_ms"] = age if sym == first_sym else max(self.meters["data_age_ms"], age)
             new = self._install_quote(sym, rec)
             ss = self.sym[sym]
             self.decision_log[sym] = {"raw": rec.raw, "adjustments": rec.adjustments, "signals": rec.signals,
@@ -686,10 +694,17 @@ class Engine:
                 row = self.store.row(sess, sym, next_idx)
                 if row is None:
                     continue
+                if self.holder.trained_for and sym not in self.holder.trained_for:
+                    res[sym] = {"error": f"model was trained on {'/'.join(sorted(self.holder.trained_for))} only; "
+                                         f"rule quoter used for {sym}", "ms": 0.0, "silent": True}
+                    continue
                 if self.holder.busy(sym):       # a previous (timed-out) inference is still running: do not pile up threads
                     res[sym] = {"error": "model busy: previous inference still running", "ms": 0.0}
                     continue
                 st = self.quote_state(sym, self._rowd(sym, row), window=True)
+                if st.get("degraded"):          # no training-parity feature window: never feed the model a reduced/mean-filled one
+                    res[sym] = {"error": f"feature window degraded: {st['degraded']}", "ms": 0.0}
+                    continue
                 futs[sym] = asyncio.wrap_future(self.holder.submit(sym, st))
         finally:
             self.es["idx"] = saved
@@ -876,7 +891,7 @@ class Engine:
         status = "halted" if ms == "halted" else ("paused" if self.es["status"] != "running" else "running")
         return {"display_ts_ms": self.display_ts(), "session_label": self.session_label(), "status": status,
                 "speed": self.es["speed"], "market_open": True,
-                "data_source": "synthetic demo data" if self.store.synthetic else "historical replay"}
+                "data_source": self.store.source_label}
 
     # ------------------------------------------------------------------ markouts
     def _process_markouts(self, s: Session) -> None:

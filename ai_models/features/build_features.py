@@ -18,13 +18,15 @@ import pyarrow.parquet as pq
 from ai_models.common import (F, FEATURE_NAMES, HORIZONS, STEP_MS, add_common_args, config_from_args, feature_hash, run_dir,
                               stable_hash, storage_path, write_json)
 from ai_models.data.replay import date_range, is_synthetic_dir
-from ai_models.features.builder import CONTEXT_ROWS, compute_features
+from ai_models.features.builder import CONTEXT_ROWS, DEPTH_COLS, compute_features
 from ai_models.features.labels import fit_tau, forward_returns, to_classes
 from ai_models.features.splits import make_splits
 
 MARKET_COLS = ["mid", "bid_px", "ask_px", "bid_qty", "ask_qty", "trade_min_px", "trade_max_px", "trade_buy_vol", "trade_sell_vol", "last_px"]
 NEED_COLS = ["ts_ms", "mid", "spread", "microprice", "bid_qty", "ask_qty", "bid_px", "ask_px", "trade_buy_vol", "trade_sell_vol",
-             "trade_vol", "trade_n", "n_quote_updates", "last_px", "gap_flag", "trade_min_px", "trade_max_px"]
+             "trade_vol", "trade_n", "n_quote_updates", "last_px", "gap_flag", "trade_min_px", "trade_max_px"] + DEPTH_COLS
+# level-2..5 prices/sizes and the 5 bp depth band are also kept as market arrays (used by the optional queue_aware fill heuristic)
+ENV_DEPTH_ARRAYS = [c for c in DEPTH_COLS if c[:3] in ("bid", "ask") and "dep_" not in c] + ["bid_dep_5bp", "ask_dep_5bp"]
 
 
 def _git_sha() -> str:
@@ -32,6 +34,15 @@ def _git_sha() -> str:
         return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL, cwd=Path(__file__).parent).decode().strip()
     except Exception:  # noqa: BLE001
         return "unknown"
+
+
+def _carry_tail(df: pd.DataFrame) -> pd.DataFrame | None:
+    """History to continue rolling features into the next day: the last CONTEXT_ROWS rows, but never spanning a gap_flag break."""
+    tail = df.iloc[-CONTEXT_ROWS:]
+    g = np.flatnonzero(tail.gap_flag.to_numpy())
+    if len(g):
+        tail = tail.iloc[g[-1] + 1:]
+    return tail if len(tail) else None
 
 
 def build_split(cfg: dict, dates: list[str], out: Path, rdir: Path, sym: str, day_offset: int, all_dates: list[str]) -> dict:
@@ -44,20 +55,21 @@ def build_split(cfg: dict, dates: list[str], out: Path, rdir: Path, sym: str, da
     rows = [pq.ParquetFile(rdir / sym / f"{d}.parquet").metadata.num_rows for d in dates]
     n = int(sum(rows))
     Xr = np.lib.format.open_memmap(out / "X_raw.npy", mode="w+", dtype=np.float32, shape=(n, F))
-    arrs = {k: np.lib.format.open_memmap(out / "arrays" / f"{k}.npy", mode="w+", dtype=np.float64, shape=(n,)) for k in MARKET_COLS}
+    arrs = {k: np.lib.format.open_memmap(out / "arrays" / f"{k}.npy", mode="w+", dtype=np.float64, shape=(n,)) for k in MARKET_COLS + ENV_DEPTH_ARRAYS}
     ts_all = np.empty(n, np.int64); gap_all = np.zeros(n, bool); valid_all = np.zeros(n, bool)
     seg_all = np.zeros(n, np.int32); day_all = np.zeros(n, np.int16)
     carry, seg_id, seg_rows = None, 0, 0
     for d in ctx_dates:                                     # prime carry from the day before the split (history only)
         p = rdir / sym / f"{d}.parquet"
         if p.exists():
-            carry = pd.read_parquet(p, columns=NEED_COLS).iloc[-CONTEXT_ROWS:]
-            seg_rows = CONTEXT_ROWS
+            carry = _carry_tail(pd.read_parquet(p, columns=NEED_COLS))
+            seg_rows = 0 if carry is None else len(carry)
     pos = 0
     for di, d in enumerate(dates):
         df = pd.read_parquet(rdir / sym / f"{d}.parquet", columns=NEED_COLS)
         if carry is not None and len(carry) and df.ts_ms.iloc[0] - carry.ts_ms.iloc[-1] == STEP_MS:
             ctx = carry
+            seg_rows = len(carry)
         else:
             ctx = None
             if carry is not None or di > 0 or pos > 0:
@@ -79,11 +91,11 @@ def build_split(cfg: dict, dates: list[str], out: Path, rdir: Path, sym: str, da
             Xr[sl] = X
             valid_all[sl] = idx >= warm
             seg_all[sl] = seg_id
-            for k in MARKET_COLS:
+            for k in MARKET_COLS + ENV_DEPTH_ARRAYS:
                 arrs[k][sl] = part[k].to_numpy(np.float64)
             ts_all[sl] = part.ts_ms.to_numpy(); gap_all[sl] = part.gap_flag.to_numpy(); day_all[sl] = day_offset + di
             pos += m; seg_rows += m
-        carry = df.iloc[-CONTEXT_ROWS:]
+        carry = _carry_tail(df)
     Xr.flush()
     for a in arrs.values():
         a.flush()
@@ -98,11 +110,14 @@ def main() -> None:
     cfg = config_from_args(a)
     d = cfg["data"]
     rdir, sym = storage_path(d["replay_dir"]), d["symbol"]
-    all_dates = [x for x in date_range(d["start"], d["end"]) if (rdir / sym / f"{x}.parquet").exists()]
-    if not all_dates:
-        raise SystemExit(f"no replay data in {rdir}/{sym}. Run: python -m ai_models.data.synthetic (smoke) or download_binance + convert_binance")
+    all_dates = date_range(d["start"], d["end"])
+    if not any((rdir / sym / f"{x}.parquet").exists() for x in all_dates):
+        raise SystemExit(f"no replay data in {rdir}/{sym}. Run: python -m ai_models.data.synthetic (smoke) or download_bybit + convert_bybit")
     sp = cfg["splits"]
     splits = make_splits(all_dates, sp["train_days"], sp["val_days"], sp["test_days"], sp["gap_days"])
+    missing = [x for dates in splits.values() for x in dates if not (rdir / sym / f"{x}.parquet").exists()]
+    if missing:
+        raise SystemExit(f"configured split day file(s) missing in {rdir}/{sym}: {missing} (refusing to shift the splits silently)")
     fdir = run_dir(cfg, "features")
     info = {}
     for name, dates in splits.items():
@@ -116,7 +131,7 @@ def main() -> None:
     mean, std = sample.mean(0), sample.std(0)
     std = np.where(std < 1e-8, 1.0, std)
     scaler = {"mean": mean.tolist(), "std": std.tolist(), "fit_split": "train", "clip": cfg["features"]["clip"],
-              "n_fit_rows": int(len(sel)), "feature_names": FEATURE_NAMES}
+              "n_fit_rows": int(len(sel)), "feature_names": FEATURE_NAMES, "feature_hash": feature_hash()}
     scaler["hash"] = stable_hash({"mean": scaler["mean"], "std": scaler["std"]})
     write_json(fdir / "scaler.json", scaler)
     clip = float(cfg["features"]["clip"])

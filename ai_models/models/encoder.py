@@ -1,4 +1,4 @@
-"""Market encoders over a window (B, L, F) of scaled L1+trades features -> embedding (B, embed_dim) + 4 horizon heads.
+"""Market encoders over a window (B, L, F) of scaled Bybit 5-level book + trades features -> embedding (B, embed_dim) + 4 horizon heads.
 
 kinds (PROJECT_PLAN 5.2):
   tcn         E1  IMM-lite: causal dilated TCN, no attention.

@@ -18,7 +18,7 @@ Run from the REPO ROOT (the folder that contains ai_models/):
 Output schema (news.parquet): news_id, published_at_utc (datetime64[ns, UTC]), headline, tickers, source, raw_tz_assumed ('UTC'),
 time_precision, news_matched (False), news_scope ('market_wide').
 
-REJECTED datasets (do not use): Kaggle Benzinga analyst ratings (ends about 2020, no overlap with the 2023 Binance window),
+REJECTED datasets (do not use): Kaggle Benzinga analyst ratings (ends about 2020, no overlap with the 2023 Bybit window),
 FNSPID, Tardis (paid / out of scope).
 """
 from __future__ import annotations

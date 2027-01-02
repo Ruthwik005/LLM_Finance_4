@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
 from pathlib import Path
 
 from ..config import REPO_ROOT, settings
-from ..instruments import SYMBOLS
+from ..instruments import INSTRUMENTS, SYMBOLS
 
 log = logging.getLogger("dealer.model")
 
@@ -64,6 +64,7 @@ class ModelHolder:
     def __init__(self) -> None:
         self.quoters: dict[str, object] = {}
         self.model_id: str | None = None
+        self.trained_for: set[str] | None = None     # backend symbols the model card says it was trained on (None = any)
         self.load_error: str | None = None
         self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="model")
         self.last_latency_ms = 0.0
@@ -103,14 +104,22 @@ class ModelHolder:
         except Exception as e:  # noqa: BLE001
             self.load_error = f"load_quoter failed: {e}"
             return False, self.load_error
+        trained = None
+        try:
+            vs = (json.loads((d / "model_card.json").read_text()).get("data") or {}).get("symbol")
+            if vs:
+                trained = {k for k, v in INSTRUMENTS.items() if v.venue_symbol == vs or k == vs} or None
+        except Exception:  # noqa: BLE001
+            trained = None
         with self._lock:
+            self.trained_for = trained
             self.quoters, self.model_id, self.load_error = qs, model_id, None
             self._locks = {sym: threading.Lock() for sym in qs}
         return True, "ok"
 
     def unload(self) -> None:
         with self._lock:
-            self.quoters, self.model_id, self._locks = {}, None, {}
+            self.quoters, self.model_id, self._locks, self.trained_for = {}, None, {}, None
 
     def reset(self) -> None:
         """Clear per-instrument rolling state (replay restart / new session)."""

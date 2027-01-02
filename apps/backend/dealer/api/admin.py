@@ -63,7 +63,8 @@ def _status(eng) -> dict:
             "kill_switch": eng.es["kill_switch"], "risk_halt": eng.es["risk_halt"],
             "replay_status": eng.clock_dict()["status"], "speed": eng.es["speed"],
             "data_age_ms": int(eng.meters["data_age_ms"]), "fallback_count": eng.fallback_count,
-            "data_source": "synthetic" if eng.store.synthetic else "historical", "run_id": eng.es["run_id"],
+            "data_source": eng.store.source_label, "data_synthetic": eng.store.synthetic,
+            "symbols_with_data": sorted(eng.sess.data), "run_id": eng.es["run_id"],
             "session_label": eng.session_label(), "news_on": eng.es["news_on"], "news": eng.news_status(), "ledger_ok": eng.ledger_status.get("ok", True),
             "historical_date": eng.sess.label, "active_model": eng.es["active_model"]}
 

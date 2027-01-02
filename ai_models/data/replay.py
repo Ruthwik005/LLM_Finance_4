@@ -1,4 +1,6 @@
-"""Replay-store helpers: the 500 ms parquet format shared with the backend (`artifacts/replay/<SYM>/<date>.parquet`)."""
+"""Replay-store helpers: the 500 ms parquet format (`<store>/<SYM>/<date>.parquet`, ts_ms = bucket END, UTC).
+
+Level 1 lives in bid_px/bid_qty/ask_px/ask_qty; levels 2..5, cumulative depth bands and OFI are extra columns (common.REPLAY_COLUMNS)."""
 from __future__ import annotations
 
 import json
@@ -21,8 +23,12 @@ def day_start_ms(d: str) -> int:
 
 
 def finalize_replay_frame(df: pd.DataFrame) -> pd.DataFrame:
-    """Add derived columns + enforce dtypes/column order. `df` must hold ts_ms, bid/ask px/qty, n_quote_updates, trade_*,
-    last_px, vwap, trade_min_px, trade_max_px, stale_ms, gap_flag (rest derived here)."""
+    """Add derived columns + enforce dtypes/column order. `df` must hold ts_ms, bid/ask px/qty (level 1), levels 2..5,
+    depth bands, ofi_l1/ofi_l5, n_quote_updates, trade_*, last_px, vwap, trade_min_px, trade_max_px, stale_ms, gap_flag
+    (mid/spread/microprice are derived here from level 1)."""
+    missing = [c for c in REPLAY_COLUMNS if c not in df.columns and c not in ("mid", "spread", "microprice")]
+    if missing:
+        raise KeyError(f"replay frame is missing columns: {missing}")
     df = df.copy()
     df["mid"] = (df["bid_px"] + df["ask_px"]) / 2.0
     df["spread"] = df["ask_px"] - df["bid_px"]
@@ -48,6 +54,11 @@ def write_day(df: pd.DataFrame, out_dir: Path, symbol: str, d: str, meta: dict |
     pq.write_table(table, p.with_suffix(".tmp"), compression="zstd")
     p.with_suffix(".tmp").replace(p)
     return p
+
+
+def read_manifest(replay_dir: Path, symbol: str) -> dict:
+    m = Path(replay_dir) / symbol / "MANIFEST.json"
+    return json.loads(m.read_text()) if m.exists() else {}
 
 
 def read_day_meta(path: Path) -> dict:

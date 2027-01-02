@@ -49,8 +49,15 @@ def _gen_symbol(sym: str, start_mid: float, n: int, t0_ms: int, seed: int):
     bq = base_q * 0.6 * np.exp(rng.normal(0, 0.4, n)) * (1 + imb)
     aq = base_q * 0.6 * np.exp(rng.normal(0, 0.4, n)) * (1 - imb)
     ts = t0_ms + np.arange(n) * STEP_MS
-    book = pd.DataFrame({"ts_ms": ts.astype("int64"), "bid": bid, "ask": ask,
-                         "bid_qty": bq, "ask_qty": aq})
+    cols = {"ts_ms": ts.astype("int64"), "bid": bid, "ask": ask, "bid_qty": bq, "ask_qty": aq}
+    # synthetic depth levels 2-5: price steps of 1-2 ticks, sizes growing with depth (same column names as the converter)
+    for k in range(2, 6):
+        step = np.maximum(1, np.round(rng.uniform(0.8, 2.2, n) * (k - 1)))
+        cols[f"bid_px{k}"] = bid - step * tick
+        cols[f"ask_px{k}"] = ask + step * tick
+        cols[f"bid_qty{k}"] = base_q * 0.3 * (1 + 0.4 * (k - 1)) * np.exp(rng.normal(0, 0.4, n)) * (1 + 0.5 * imb)
+        cols[f"ask_qty{k}"] = base_q * 0.3 * (1 + 0.4 * (k - 1)) * np.exp(rng.normal(0, 0.4, n)) * (1 - 0.5 * imb)
+    book = pd.DataFrame(cols)
     # trades: Poisson count per step, aggressor side correlated with imbalance
     cnt = rng.poisson(0.7, n)
     idx = np.repeat(np.arange(n), cnt)

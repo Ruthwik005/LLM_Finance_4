@@ -2,7 +2,7 @@
 
 Per step (500 ms): decode action -> quotes (bp of mid, 2+2 levels, risk layer) -> latency queue -> fills in the NEXT bucket
 -> accounting -> reward = 1e4 * (cash_flow + dMTM_inventory - fees)/N_ref - inventory penalty - quote-churn penalty.
-Fill modes: snapshot_approx (a trade at <= our bid price fills us up to that bucket's volume), conservative (strictly through the
+Fill modes: queue_aware (optional HEURISTIC using 5-level depth, see _queue_ahead), snapshot_approx (a trade at <= our bid price fills us up to that bucket's volume), conservative (strictly through the
 price, half the volume), dealer_flow (synthetic Poisson user flow; informed users use the future BY CONSTRUCTION: circular, plan 5.6).
 """
 from __future__ import annotations
@@ -22,6 +22,8 @@ class VecMMEnv:
         self.d, self.c, self.tick, self.n = data, dict(env_cfg), tick, n_envs
         if fill_mode:
             self.c["fill_mode"] = fill_mode
+        if self.c.get("fill_mode") == "queue_aware" and data.lvl is None:
+            data.load_levels()
         self.rng = np.random.default_rng(seed)
         self.T = int(episode_steps or self.c["episode_steps"])
         self.lat = int(self.c["latency_steps"])
@@ -91,6 +93,20 @@ class VecMMEnv:
                 "p_down_1m": sig[:, 3], "p_up_1m": sig[:, 5]}
 
     # ---------------------------------------------------------------- step
+    def _queue_ahead(self, rows, px, side: str, cancel_frac: float) -> np.ndarray:
+        """Displayed size at prices at least as good as `px` (levels 1-5 of the book at the decision row), scaled by (1 - cancel_frac)."""
+        L = self.d.lvl
+        tot = np.zeros(self.n)
+        for k in range(1, 6):
+            p, q = L[f"{side}_px{k}"][rows], L[f"{side}_qty{k}"][rows]
+            with np.errstate(invalid="ignore"):
+                better = (p >= px) if side == "bid" else (p <= px)
+            tot += np.where(better, q, 0.0)
+        with np.errstate(invalid="ignore"):
+            beyond = (px < L["bid_px5"][rows]) if side == "bid" else (px > L["ask_px5"][rows])
+        tot = np.where(beyond, np.maximum(tot, L[f"{side}_dep_5bp"][rows]), tot)
+        return np.nan_to_num(tot, nan=0.0) * (1.0 - cancel_frac)
+
     def step(self, actions: np.ndarray):
         c, d, i = self.c, self.d, self.idx
         mid0 = d.mid[i]
@@ -108,6 +124,21 @@ class VecMMEnv:
         if mode == "dealer_flow":
             cap_sell, cap_buy = self._dealer_demand(j, mid0, b1, a1)
             th_b1 = th_b2 = th_a1 = th_a2 = np.ones(self.n, bool)
+        elif mode == "queue_aware":
+            # HEURISTIC (not a queue simulation: no order ids / queue positions exist in the data). Displayed size at prices at least as
+            # good as our quote (levels 1-5 at decision time, else the 5 bp depth band), times (1 - queue_cancel_frac), must trade through
+            # before we fill. Sensitivity over queue_cancel_frac is required when reporting results.
+            cf = float(c.get("queue_cancel_frac", 0.3))
+            th_b1 = th_b2 = th_a1 = th_a2 = np.ones(self.n, bool)
+            qb1, qb2 = self._queue_ahead(i, b1, "bid", cf), self._queue_ahead(i, b2, "bid", cf)
+            qa1, qa2 = self._queue_ahead(i, a1, "ask", cf), self._queue_ahead(i, a2, "ask", cf)
+            tmin, tmax = d.tmin[j], d.tmax[j]
+            with np.errstate(invalid="ignore"):
+                th_b1, th_b2, th_a1, th_a2 = tmin <= b1, tmin <= b2, tmax >= a1, tmax >= a2
+            cap_sell, cap_buy = d.sell_vol[j], d.buy_vol[j]
+            # per-quote capacity after the queue ahead is consumed; level 1 fills first, level 2 queues behind it
+            cap_b1, cap_b2 = np.maximum(cap_sell - qb1, 0.0), np.maximum(cap_sell - qb2, 0.0)
+            cap_a1, cap_a2 = np.maximum(cap_buy - qa1, 0.0), np.maximum(cap_buy - qa2, 0.0)
         else:
             cons = mode == "conservative"
             share = c["conservative_fill_share"] if cons else 1.0
@@ -119,10 +150,16 @@ class VecMMEnv:
                 else:
                     th_b1, th_b2, th_a1, th_a2 = tmin <= b1, tmin <= b2, tmax >= a1, tmax >= a2
         room_buy, room_sell = np.maximum(self.zmax - self.z, 0.0), np.maximum(self.zmax + self.z, 0.0)
-        fb1 = np.minimum(np.minimum(sb1, cap_sell), room_buy) * th_b1
-        fb2 = np.minimum(np.minimum(sb2, cap_sell - fb1), room_buy - fb1) * th_b2
-        fa1 = np.minimum(np.minimum(sa1, cap_buy), room_sell) * th_a1
-        fa2 = np.minimum(np.minimum(sa2, cap_buy - fa1), room_sell - fa1) * th_a2
+        if mode == "queue_aware":
+            fb1 = np.minimum(np.minimum(sb1, cap_b1), room_buy) * th_b1
+            fb2 = np.minimum(np.minimum(sb2, cap_b2 - fb1), room_buy - fb1) * th_b2
+            fa1 = np.minimum(np.minimum(sa1, cap_a1), room_sell) * th_a1
+            fa2 = np.minimum(np.minimum(sa2, cap_a2 - fa1), room_sell - fa1) * th_a2
+        else:
+            fb1 = np.minimum(np.minimum(sb1, cap_sell), room_buy) * th_b1
+            fb2 = np.minimum(np.minimum(sb2, cap_sell - fb1), room_buy - fb1) * th_b2
+            fa1 = np.minimum(np.minimum(sa1, cap_buy), room_sell) * th_a1
+            fa2 = np.minimum(np.minimum(sa2, cap_buy - fa1), room_sell - fa1) * th_a2
         fb2, fa2 = np.maximum(fb2, 0.0), np.maximum(fa2, 0.0)
         buy_q, sell_q = fb1 + fb2, fa1 + fa2                 # dealer buys at bids, sells at asks
         cash_flow = -(b1 * fb1 + b2 * fb2) + (a1 * fa1 + a2 * fa2)

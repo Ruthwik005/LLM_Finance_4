@@ -1,3 +1,6 @@
+> ## SUPERSESSION NOTE (read first)
+> **This plan was written for a Binance data path that is no longer used.** The project is now **Bybit-only**: linear USDT perpetuals (BTCUSDT primary; ETHUSDT and SOLUSDT for the app replay), order book from the free `ob500` files (`quote-saver.bycsi.com`) plus the public trades files (`public.bybit.com`), **5 book levels plus depth bands**, **F = 45 features** (not 25), and **market-wide FinBERT news is REQUIRED** model input. There is no Binance fallback. Wherever this document names Binance, `bookTicker`, `aggTrades`, "L1 only", "F = 25" or the Tardis L5 sensitivity check as the data source, read it as replaced by the above; those lines are marked **[SUPERSEDED]** and kept only as history. Current data facts, exact commands and honest result caveats (Bybit terms unread, fees 2 / 5.5 bp UNVERIFIED, first real run showed no edge over the tuned LTIIC rule) live in `ai_models/README.md` section 2 and `ai_models/DATASETS.md`.
+
 # PROJECT PLAN: "DealerDesk" - an AI market-maker you can trade against (simulation only)
 
 ## How to read this / status
@@ -20,7 +23,7 @@
 
 **Key decisions.**
 1. **Build the app first with a rule-based dealer** (MVP, about 65 working days including buffer). The AI is an upgrade path (Stretch 1-3), so the demo never depends on ML success. Realistic total for everything: **130-150 working days**.
-2. **Data (free only):** Binance USD-M futures `bookTicker` (best bid/ask with sizes, VERIFIED range **2023-05-16 to 2024-03-30**, the archive stops there) plus `aggTrades`. Instruments are crypto (BTC first) shown in a stock-style UI and honestly labelled "crypto instrument, replayed data". Tardis free first-of-month L5 sample (VERIFIED for 2023-06-01) is used only to validate the "L1 is enough" assumption. News is a placebo/illustration on this path, never evidence.
+2. **[SUPERSEDED: Bybit-only now]** **Data (free only):** Binance USD-M futures `bookTicker` (best bid/ask with sizes, VERIFIED range **2023-05-16 to 2024-03-30**, the archive stops there) plus `aggTrades`. Instruments are crypto (BTC first) shown in a stock-style UI and honestly labelled "crypto instrument, replayed data". Tardis free first-of-month L5 sample (VERIFIED for 2023-06-01) is used only to validate the "L1 is enough" assumption. News is a placebo/illustration on this path, never evidence.
 3. **Dealer design, not exchange design.** Users hit the AI's quotes. IMM-style queue backtest numbers therefore do not describe what the app earns; the app is judged by its own double-entry ledger.
 4. **Money is exact.** Decimal arithmetic, a double-entry ledger with explicit user-funding and session-rollover accounts, one DB transaction per command, and a golden worked example (+21.9985, -18.0015, trade-effect -8.00) pinned in tests.
 5. **Honest explanations.** The transaction log is built from templates, tags every sentence as FACT, RULE or MODEL OUTPUT, and never invents a "why" for a neural network.
@@ -49,7 +52,7 @@ Two products on one engine:
 The app runs on a **replay clock** over free historical market data. It is a **simulation with virtual money**.
 
 ### 1.2 One-paragraph data decision (details in section 3)
-**Primary path (PATH A): Binance USD-M futures public archive (data.binance.vision) `bookTicker` (best bid/ask updates with sizes) + `aggTrades`, for BTC first and ETH/SOL/BNB later, presented as instruments in the stock-style UI, plus a free-text news layer that is honestly labelled "illustrative headlines, not instrument-specific" and is OFF in the live app by default.** Fallback (PATH B): free 1-minute equity bars (Alpaca IEX free tier or similar) + a calibrated synthetic book + free minute-stamped equity news, which gives a true stock-and-news match but a fake book. Reasons and trade-offs are in 3.8.
+**[SUPERSEDED: Bybit-only now]** **Primary path (PATH A): Binance USD-M futures public archive (data.binance.vision) `bookTicker` (best bid/ask updates with sizes) + `aggTrades`, for BTC first and ETH/SOL/BNB later, presented as instruments in the stock-style UI, plus a free-text news layer that is honestly labelled "illustrative headlines, not instrument-specific" and is OFF in the live app by default.** Fallback (PATH B): free 1-minute equity bars (Alpaca IEX free tier or similar) + a calibrated synthetic book + free minute-stamped equity news, which gives a true stock-and-news match but a fake book. Reasons and trade-offs are in 3.8.
 
 ### 1.3 In scope
 - One replay "market" with 1 instrument in MVP (BTC), widening to 3-4 later.
@@ -77,12 +80,12 @@ Real money; real exchange/broker connectivity; real KYC; user short selling, mar
 ## 2. Reconciliation with the existing repo (`/Users/ruthwik.chamala/Desktop/superdev-41`)
 
 ### 2.1 What exists (read from README.md, BUILD_STATUS.md, docs/SPEC_COMPLIANCE.md, source tree, configs, and code review)
-- Python package `src/market_maker/` with: `data/` (LOB/news loaders, validators, chronological split, synthetic generator, Binance live collector `binance_live.py`, Binance public downloader `binance_public.py`, generic adapters), `features/` (LOB features, FinBERT sentiment with cache, leak-free as-of news alignment `news_alignment.py`, temporal dataset, fusion, pipeline), `models/` (Transformer temporal encoder, training, checkpoints bound to feature hash), `env/` (Gymnasium `market_making_env.py`, `execution.py` snapshot-approx fills, `accounting.py`, `reward.py` truncated/quadratic inventory penalty, `reference_price.py`), `agents/` (`heuristic.py`, `avellaneda_stoikov.py`), `training/` (SAC `train_sac.py` on **stable-baselines3** `SAC("MlpPolicy")` net_arch [256,256], buffer 200k, experiment runner, 4 variants), `evaluation/` (metrics, backtest, ablation, plots, 24-section report), `db/` (SQLAlchemy over SQLite: Run, Metric, Episode, Fill, Step, ExperimentAggregate), `api/main.py` (FastAPI, read-only research API), `orchestration.py`.
+- **[SUPERSEDED: Bybit-only now]** Python package `src/market_maker/` with: `data/` (LOB/news loaders, validators, chronological split, synthetic generator, Binance live collector `binance_live.py`, Binance public downloader `binance_public.py`, generic adapters), `features/` (LOB features, FinBERT sentiment with cache, leak-free as-of news alignment `news_alignment.py`, temporal dataset, fusion, pipeline), `models/` (Transformer temporal encoder, training, checkpoints bound to feature hash), `env/` (Gymnasium `market_making_env.py`, `execution.py` snapshot-approx fills, `accounting.py`, `reward.py` truncated/quadratic inventory penalty, `reference_price.py`), `agents/` (`heuristic.py`, `avellaneda_stoikov.py`), `training/` (SAC `train_sac.py` on **stable-baselines3** `SAC("MlpPolicy")` net_arch [256,256], buffer 200k, experiment runner, 4 variants), `evaluation/` (metrics, backtest, ablation, plots, 24-section report), `db/` (SQLAlchemy over SQLite: Run, Metric, Episode, Fill, Step, ExperimentAggregate), `api/main.py` (FastAPI, read-only research API), `orchestration.py`.
 - Action space: Box(-1,1,shape=(4,)) = mid offset, spread, bid split, ask split -> 2 bid + 2 ask levels, currently in **ticks** (offset +/-4 ticks, spread 1-8 ticks). 500 ms steps (`action_interval_ms: 500`).
 - **Reward already includes the inventory re-valuation term** (VERIFIED in code: `delta_MTM = (cash + inv*mid)_{t+1} - (cash + inv*mid)_t`, minus truncated inventory penalty and cancel penalty). The IMM Eq. 3 fix is therefore already implemented; the remaining reward changes are rename and bp scaling (5.5).
 - Frontend: React 19 + Vite 8 + Recharts + lucide-react, **plain JSX (not TypeScript)**, research dashboard views (Overview, Replay, Training, Behavior, Compare, Signals, Risk, PnL), GET-only, unauthenticated.
-- Scripts: `prepare_data`, `build_features`, `train_transformer`, `train_agent`, `run_experiments`, `evaluate`, `generate_report`, `run_all`, `launch_demo`, `collect_binance_lob`, `download_binance_public`, `merge_lob_parts`, `prepare_fnspid`, `run_finbert`.
-- Honest status in repo: **no real-data result exists**; shipped artifacts are synthetic smoke tests. README says Mode B = Binance book + FNSPID equity news, "not causally matched". **Not built:** TD3, LightGBM (not in `requirements.txt`), behaviour cloning/imitation, FOIC/LIIC/LTIIC rule experts, TCN, `nn.MultiheadAttention`, stable reference price (repo `imm_stable` is just mid), Docker, MLflow. `chronological_split` has **no day gap**. Transformer labels are time-based (`searchsorted` of t+h minutes) with a fixed 5 bp threshold and horizons [1,5] min.
+- **[SUPERSEDED: Bybit-only now]** Scripts: `prepare_data`, `build_features`, `train_transformer`, `train_agent`, `run_experiments`, `evaluate`, `generate_report`, `run_all`, `launch_demo`, `collect_binance_lob`, `download_binance_public`, `merge_lob_parts`, `prepare_fnspid`, `run_finbert`.
+- **[SUPERSEDED: Bybit-only now]** Honest status in repo: **no real-data result exists**; shipped artifacts are synthetic smoke tests. README says Mode B = Binance book + FNSPID equity news, "not causally matched". **Not built:** TD3, LightGBM (not in `requirements.txt`), behaviour cloning/imitation, FOIC/LIIC/LTIIC rule experts, TCN, `nn.MultiheadAttention`, stable reference price (repo `imm_stable` is just mid), Docker, MLflow. `chronological_split` has **no day gap**. Transformer labels are time-based (`searchsorted` of t+h minutes) with a fixed 5 bp threshold and horizons [1,5] min.
 
 ### 2.2 Differences from the chat's plan that matter
 | Item | Repo today | Chat plan | Resolution |
@@ -92,16 +95,16 @@ Real money; real exchange/broker connectivity; real KYC; user short selling, mar
 | Trend predictors | Transformer multi-horizon heads (1,5 min) | 4 LightGBM at 20/120/240/600 steps | Add LightGBM signal module (new); add `lightgbm`, `optuna` to dependencies. |
 | Frontend language | JSX | React+TS | **Decision (16.2)**. Recommend a new trader/admin app in TypeScript in `apps/web`; research dashboard `frontend/` stays JSX and untouched. |
 | DB | SQLite (research) | PostgreSQL | App uses PostgreSQL (free, Docker); research DB stays SQLite; they never touch each other (4.1). |
-| Public Binance downloader | `binance_public.py` parses bookTicker -> depth-1; `scripts/download_binance_public.py` supports `--kinds bookTicker,aggTrades --trades-market futures/um` and a 500 ms resample (`--interval-ms`) | futures bookTicker | **VERIFIED**: spot has no bookTicker/bookDepth; they exist only under `data/futures/um/daily/`. Reuse the existing downloader with futures/um (confirm the bookTicker market flag with `--help`). |
+| **[SUPERSEDED: Bybit-only now]** Public Binance downloader | `binance_public.py` parses bookTicker -> depth-1; `scripts/download_binance_public.py` supports `--kinds bookTicker,aggTrades --trades-market futures/um` and a 500 ms resample (`--interval-ms`) | futures bookTicker | **VERIFIED**: spot has no bookTicker/bookDepth; they exist only under `data/futures/um/daily/`. Reuse the existing downloader with futures/um (confirm the bookTicker market flag with `--help`). |
 
 ### 2.3 Reuse / modify / new table
 | Component | Status | Detail |
 |---|---|---|
 | `data/validators.py`, `lob_loader.py`, `adapters.py` | **Reuse** | Extend validators with gap detection (BUILD_STATUS lists "episodes not guarded against gaps"). |
 | `data/splits.py` | **Modify** | Add a `gap_days` parameter (current `chronological_split` has none). |
-| `data/binance_public.py`, `scripts/download_binance_public.py`, `scripts/merge_lob_parts.py` | **Reuse + small modify** | Point at `futures/um`, kinds `bookTicker,aggTrades`; add checksum verification (CHECKSUM format VERIFIED, 3.5). Microsecond timestamps from 2025-01-01 apply to spot (README); our window is earlier, so ms; the repo autodetects ms/us anyway. |
+| **[SUPERSEDED: Bybit-only now]** `data/binance_public.py`, `scripts/download_binance_public.py`, `scripts/merge_lob_parts.py` | **Reuse + small modify** | Point at `futures/um`, kinds `bookTicker,aggTrades`; add checksum verification (CHECKSUM format VERIFIED, 3.5). Microsecond timestamps from 2025-01-01 apply to spot (README); our window is earlier, so ms; the repo autodetects ms/us anyway. |
 | `scripts/build_replay_store.py` | **New (thin)** | Wrapper over the existing resampler: adds trade-flow columns, `stale_ms`, `gap_flag`, and precomputed signal columns (3.6). |
-| `data/binance_live.py` | **Modify (optional)** | Keep depth-5 collector for a self-collected L5 bonus set used only for the sensitivity check (3.1). |
+| **[SUPERSEDED: Bybit-only now]** `data/binance_live.py` | **Modify (optional)** | Keep depth-5 collector for a self-collected L5 bonus set used only for the sensitivity check (3.1). |
 | `data/news_loader.py`, `scripts/prepare_fnspid.py` | **Reuse + new sibling** | FNSPID is mostly daily-only: keep for daily context. **New** `prepare_benzinga.py` (and optional HF multisource loader) for minute-stamped news. |
 | `features/lob_features.py` | **Modify** | Add `schema='l1_trades'` that emits exactly F=25 columns and asserts `depth==1`; trade-flow features; realised vol at 10 s/1/5/10 min. |
 | `features/sentiment.py`, `news_alignment.py` | **Reuse** | Scores once, caches, aligns with `published_at <= t`. **Add** decayed score (30-min half-life), count, minutes-since, has-news flag, 60 s safety delay (check if present). |
@@ -151,12 +154,12 @@ A 500 ms replay needs, per instrument per step: best bid/ask (+sizes), a mid, la
 ### 3.2 Source catalogue
 | # | Source | URL | Fields | Range | Licence | Size | Drives 500 ms replay? | Status / caveats |
 |---|---|---|---|---|---|---|---|---|
-| A | **Binance USD-M futures `bookTicker` daily archive** | `https://data.binance.vision/data/futures/um/daily/bookTicker/<SYM>/<SYM>-bookTicker-YYYY-MM-DD.zip` (+ `.CHECKSUM`) | Header **VERIFIED**: `update_id,best_bid_price,best_bid_qty,best_ask_price,best_ask_qty,transaction_time,event_time` (ms epoch, e.g. 1685577600009); matches `BOOK_COLS` in `binance_public.py` | **VERIFIED**: BTCUSDT 2023-05-16 .. **2024-03-30** (2024-04-01 and 2025-06-01 return 404; the archive stopped). SOLUSDT also starts 2023-05-16; ETHUSDT and BNBUSDT return 200 for 2023-06-01 (their first day not checked). A monthly zip also exists but is far larger; use daily. | Repo MIT; data terms in the binance-public-data terms document (not read) - treat as research/non-commercial, attribute Binance | **VERIFIED Content-Length for 2023-06-01**: BTC 139,629,837 B; ETH 85,162,177; SOL 23,040,983; BNB 19,102,106 (sum about 267 MB/day, about 16 GB for 60 days of all four). 2024-03-30 BTC = 87.8 MB. (The 53.8 MB first quoted was the partial first day 2023-05-16.) | **Yes** (tick-level L1, resample to 500 ms; about tens of millions of raw updates/day for BTC, so every bucket is populated) | Level 1 only; no queue. Best primary source. |
-| B | **Binance USD-M futures `aggTrades`** (replaces `trades`) | `.../futures/um/daily/aggTrades/<SYM>/<SYM>-aggTrades-YYYY-MM-DD.zip` | repo converter `agg_trades_to_trades` already handles it; futures header expected `agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker` (check once; the converter tolerates header or no header) | same period as A | as A | BTC 2023-06-01 = 13,109,066 B (**VERIFIED**; the raw `trades` file was 27.1 MB and the repo has **no converter** for its schema `id,price,qty,quote_qty,time,is_buyer_maker`) | **Yes** (trade flow, last price, aggressor side from `is_buyer_maker`: false = buyer aggressor) | Use aggTrades, not trades. |
-| C | **Binance USD-M futures `bookDepth`** | `.../futures/um/daily/bookDepth/<SYM>/...` | **VERIFIED** header `timestamp,percentage,depth,notional` (percentage -5..-1, 1..5) | 2023-01-01+ | as A | 337 KB for BTC 2023-06-01 | **No** (percentage-depth every ~30 s, not price levels) | Coarse liquidity feature only. Do not call it an order book. |
-| D | **Binance spot `klines`/`aggTrades`/`trades`** | `https://data.binance.vision/data/spot/daily/...` | klines OHLCV etc. | years | as A | small | 1 s klines for price path only | **VERIFIED: spot has no bookTicker/bookDepth directories.** |
-| E | **Self-collected Binance depth-5** | existing `scripts/collect_binance_lob.py` (WebSocket) | 5 levels + trades | whatever you collect | Binance API terms; free public data | hundreds of MB/day | Yes, true L5 | Needs the machine on 24/7. Optional; for the L1-vs-L5 sensitivity check only. |
-| F | **Tardis.dev free first-of-month samples** | `https://datasets.tardis.dev/v1/binance-futures/book_snapshot_5/2023/06/01/BTCUSDT.csv.gz` and `.../quotes/2023/06/01/BTCUSDT.csv.gz` | `book_snapshot_5`: exchange, symbol, timestamp, local_timestamp, asks[i]/bids[i] price and amount for i=0..4 (microseconds UTC; schema per docs) | **VERIFIED**: 2023/06/01 returns HTTP 200 without a key (book_snapshot_5 = 34.8 MB, quotes = 27.6 MB); 2023/06/02 returns **401**, confirming free = first day of each month only | Tardis terms; check before redistribution | one day/month/symbol | Yes for those days | **True-L5 validation day** (2023-06-01 and 2023-07-01 overlap the plan window; 07-01 not checked). Use for the sensitivity check (3.1) and as a demo day with a real book. |
+| **[SUPERSEDED: Bybit-only now]** A | **Binance USD-M futures `bookTicker` daily archive** | `https://data.binance.vision/data/futures/um/daily/bookTicker/<SYM>/<SYM>-bookTicker-YYYY-MM-DD.zip` (+ `.CHECKSUM`) | Header **VERIFIED**: `update_id,best_bid_price,best_bid_qty,best_ask_price,best_ask_qty,transaction_time,event_time` (ms epoch, e.g. 1685577600009); matches `BOOK_COLS` in `binance_public.py` | **VERIFIED**: BTCUSDT 2023-05-16 .. **2024-03-30** (2024-04-01 and 2025-06-01 return 404; the archive stopped). SOLUSDT also starts 2023-05-16; ETHUSDT and BNBUSDT return 200 for 2023-06-01 (their first day not checked). A monthly zip also exists but is far larger; use daily. | Repo MIT; data terms in the binance-public-data terms document (not read) - treat as research/non-commercial, attribute Binance | **VERIFIED Content-Length for 2023-06-01**: BTC 139,629,837 B; ETH 85,162,177; SOL 23,040,983; BNB 19,102,106 (sum about 267 MB/day, about 16 GB for 60 days of all four). 2024-03-30 BTC = 87.8 MB. (The 53.8 MB first quoted was the partial first day 2023-05-16.) | **Yes** (tick-level L1, resample to 500 ms; about tens of millions of raw updates/day for BTC, so every bucket is populated) | Level 1 only; no queue. Best primary source. |
+| **[SUPERSEDED: Bybit-only now]** B | **Binance USD-M futures `aggTrades`** (replaces `trades`) | `.../futures/um/daily/aggTrades/<SYM>/<SYM>-aggTrades-YYYY-MM-DD.zip` | repo converter `agg_trades_to_trades` already handles it; futures header expected `agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker` (check once; the converter tolerates header or no header) | same period as A | as A | BTC 2023-06-01 = 13,109,066 B (**VERIFIED**; the raw `trades` file was 27.1 MB and the repo has **no converter** for its schema `id,price,qty,quote_qty,time,is_buyer_maker`) | **Yes** (trade flow, last price, aggressor side from `is_buyer_maker`: false = buyer aggressor) | Use aggTrades, not trades. |
+| **[SUPERSEDED: Bybit-only now]** C | **Binance USD-M futures `bookDepth`** | `.../futures/um/daily/bookDepth/<SYM>/...` | **VERIFIED** header `timestamp,percentage,depth,notional` (percentage -5..-1, 1..5) | 2023-01-01+ | as A | 337 KB for BTC 2023-06-01 | **No** (percentage-depth every ~30 s, not price levels) | Coarse liquidity feature only. Do not call it an order book. |
+| **[SUPERSEDED: Bybit-only now]** D | **Binance spot `klines`/`aggTrades`/`trades`** | `https://data.binance.vision/data/spot/daily/...` | klines OHLCV etc. | years | as A | small | 1 s klines for price path only | **VERIFIED: spot has no bookTicker/bookDepth directories.** |
+| **[SUPERSEDED: Bybit-only now]** E | **Self-collected Binance depth-5** | existing `scripts/collect_binance_lob.py` (WebSocket) | 5 levels + trades | whatever you collect | Binance API terms; free public data | hundreds of MB/day | Yes, true L5 | Needs the machine on 24/7. Optional; for the L1-vs-L5 sensitivity check only. |
+| **[SUPERSEDED: Bybit-only now]** F | **Tardis.dev free first-of-month samples** | `https://datasets.tardis.dev/v1/binance-futures/book_snapshot_5/2023/06/01/BTCUSDT.csv.gz` and `.../quotes/2023/06/01/BTCUSDT.csv.gz` | `book_snapshot_5`: exchange, symbol, timestamp, local_timestamp, asks[i]/bids[i] price and amount for i=0..4 (microseconds UTC; schema per docs) | **VERIFIED**: 2023/06/01 returns HTTP 200 without a key (book_snapshot_5 = 34.8 MB, quotes = 27.6 MB); 2023/06/02 returns **401**, confirming free = first day of each month only | Tardis terms; check before redistribution | one day/month/symbol | Yes for those days | **True-L5 validation day** (2023-06-01 and 2023-07-01 overlap the plan window; 07-01 not checked). Use for the sensitivity check (3.1) and as a demo day with a real book. |
 | G | **LOBSTER free samples** | `https://lobsterdata.com/info/DataSamples.php` | message + orderbook, NASDAQ | **UNVERIFIED**: page returned HTTP 200 with a 457-byte JS shell; sample links could not be checked | Academic terms; full data paid | tens of MB/day | event-based, 1 day | Fixtures for unit tests only; never a dependency. |
 | H | **Kaggle: Benzinga analyst ratings** (`miguelaenlle/massive-stock-news-analysis-db-for-nlpbacktests`) | `https://www.kaggle.com/datasets/miguelaenlle/massive-stock-news-analysis-db-for-nlpbacktests`; file `analyst_ratings_processed.csv` | **REPORTED** (mirror page): 71.07 MB, 1,400,469 rows, 4 columns `unnamed_0,title,date,stock`; dataset note says to assume the article was published the **next** day for backtests | **UNVERIFIED**: "2009-2020" and "UTC-4" are not confirmed. `date` is a string that may carry an offset; inspect the first 5 rows before parsing. | Content is Benzinga's (scraped); academic/non-commercial use; cite | 71 MB | n/a | Kaggle account + free API token (a user-only credential step). Audit timestamps against market hours (analyst ratings cluster before the open) before trusting any timezone. |
 | H2 | **HF `Brianferrell787/financial-news-multisource`** | Hugging Face dataset | **REPORTED** by a reviewer: gated (login + accept terms), non-commercial research; 24 subsets incl. Benzinga, Bloomberg/Reuters, Yahoo; about 57 M rows, about 20.7 GB parquet; columns `date` (UTC ISO8601), `text`, `extra_fields` JSON; naive US times localised from America/New_York; day-level rows flagged `time_precision:"day"`; `date_trading` = next session open UTC; partial ticker tags in `extra_fields.stocks` | per subset | non-commercial research; re-check the card | download **one subset only** (`huggingface-cli download ... --include "data/<subset>/*"`) | n/a | Preferred news source if its terms are acceptable: explicit UTC and a precision flag remove the timezone guesswork. |
@@ -189,10 +192,10 @@ Use only if the user insists on real equities (AAPL, MSFT, ...), or the supervis
 ### 3.5 Download steps (commands; run in repo root; venv active)
 ```bash
 # 0. listing check (VERIFIED to work): first keys for a symbol
-curl -s "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision?prefix=data/futures/um/daily/bookTicker/ETHUSDT/&max-keys=3" | grep -o '<Key>[^<]*</Key>'
+curl -s "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision?prefix=data/futures/um/daily/bookTicker/ETHUSDT/&max-keys=3" | grep -o '<Key>[^<]*</Key>'   # SUPERSEDED: Binance; use Bybit (ai_models/README.md section 2)
 # 1. one-day smoke test (BTCUSDT, 2023-06-01: bookTicker 139.6 MB, aggTrades 13.1 MB)
-mkdir -p data/raw/binance/um && cd data/raw/binance/um
-B=https://data.binance.vision/data/futures/um/daily
+mkdir -p data/raw/binance/um && cd data/raw/binance/um   # SUPERSEDED: Binance; use Bybit (ai_models/README.md section 2)
+B=https://data.binance.vision/data/futures/um/daily   # SUPERSEDED: Binance; use Bybit (ai_models/README.md section 2)
 S=BTCUSDT; D=2023-06-01
 curl -fO $B/bookTicker/$S/$S-bookTicker-$D.zip
 curl -fO $B/bookTicker/$S/$S-bookTicker-$D.zip.CHECKSUM
@@ -200,14 +203,14 @@ shasum -a 256 -c $S-bookTicker-$D.zip.CHECKSUM     # CHECKSUM format VERIFIED: "
 curl -fO $B/aggTrades/$S/$S-aggTrades-$D.zip
 unzip -p $S-aggTrades-$D.zip | head -3             # check the aggTrades header once
 # repo-native alternative (check --help for date arguments):
-#   python scripts/download_binance_public.py --symbol BTCUSDT --kinds bookTicker,aggTrades --trades-market futures/um ...
+#   python scripts/download_binance_public.py --symbol BTCUSDT --kinds bookTicker,aggTrades --trades-market futures/um ...   # SUPERSEDED: Binance; use Bybit (ai_models/README.md section 2)
 # 2. loop (after the smoke test is OK); loop over bookTicker and aggTrades (NOT trades)
 for S in BTCUSDT; do for D in $(seq -f "2023-06-%02g" 1 30); do
   for T in bookTicker aggTrades; do curl -sfO $B/$T/$S/$S-$T-$D.zip || echo "MISSING $S $T $D" >> missing.log; done; done; done
 # 3. resample to 500 ms parquet (existing resampler via thin wrapper, written in Phase 1)
-python scripts/build_replay_store.py --raw data/raw/binance/um --symbols BTCUSDT --out data/replay --step-ms 500
+python scripts/build_replay_store.py --raw data/raw/binance/um --symbols BTCUSDT --out data/replay --step-ms 500   # SUPERSEDED: Binance; use Bybit (ai_models/README.md section 2)
 # 4. optional true-L5 validation day (Tardis free first-of-month sample, no key, 34.8 MB)
-curl -fO https://datasets.tardis.dev/v1/binance-futures/book_snapshot_5/2023/06/01/BTCUSDT.csv.gz
+curl -fO https://datasets.tardis.dev/v1/binance-futures/book_snapshot_5/2023/06/01/BTCUSDT.csv.gz   # SUPERSEDED: Binance; use Bybit (ai_models/README.md section 2)
 # 5. news (Stretch 2 only): user supplies ~/.kaggle/kaggle.json themselves, or accepts the HF dataset terms
 pip install kaggle
 kaggle datasets download -d miguelaenlle/massive-stock-news-analysis-db-for-nlpbacktests -p data/raw/news --unzip
@@ -413,7 +416,7 @@ Common conventions: step = 500 ms; windows use only data with `ts <= t`; scalers
 - **Live use:** frozen and **precomputed into the replay store** (not computed live).
 
 ### 5.2 Market encoder
-- **Input:** window of the last `L = 64` steps (32 s) x `F = 25` features. Repo `default.yaml` already has `sequence_length 64, d_model 64, nhead 4, layers 2`; `real_binance.yaml` has 32/32/2/1.
+- **[SUPERSEDED: Bybit-only now]** **Input:** window of the last `L = 64` steps (32 s) x `F = 25` features. Repo `default.yaml` already has `sequence_length 64, d_model 64, nhead 4, layers 2`; `real_binance.yaml` has 32/32/2/1.
 - **Output:** market vector `s_m` in R^64.
 - **IMM's actual mechanism (PDF Sec 4.1):** a TCN output `H in R^{FxL}`, then **spatial attention over the feature axis**: `S_hat = V * sigmoid(H W1)(H W2)^T + b` with `V, b in R^{FxF}`, row-softmax -> `S in R^{FxF}`, then `H' = S x H_hat + x` (residual), then FC. It attends over features, **not** LOB levels, and it still exists with L1 data (F is just smaller).
 - **Variants:**
@@ -528,7 +531,7 @@ Input: side, qty, `quote_version` seen by the user, `tolerance_bp` (default 25 b
 - Partial fills occur when level sizes are smaller than the order.
 
 ### 6.5 Fees and tolerances
-User fee: `fee_bp` default 0 (v1), admin setting 0-10 bp, so the fee-income line in P&L attribution is testable. The user fee is **house income**. The AI **restock fee** `restock_fee_bp` (default 3 bp, assumed taker cost; a placeholder to calibrate) is a house cost. Tick/lot per instrument (for example BTC tick 0.1, lot 0.001 per Binance futures filters - UNVERIFIED, read from `exchangeInfo`). Rounding rules in 6.3 step 5.
+**[SUPERSEDED: Bybit-only now]** User fee: `fee_bp` default 0 (v1), admin setting 0-10 bp, so the fee-income line in P&L attribution is testable. The user fee is **house income**. The AI **restock fee** `restock_fee_bp` (default 3 bp, assumed taker cost; a placeholder to calibrate) is a house cost. Tick/lot per instrument (for example BTC tick 0.1, lot 0.001 per Binance futures filters - UNVERIFIED, read from `exchangeInfo`). Rounding rules in 6.3 step 5.
 
 ### 6.6 Inventory and budget logic
 Definitions: `Z` AI inventory (units), `Zmax`, `Zmin >= 0` (the AI never shorts in v1), cash `K`, `Kmin`.
@@ -948,7 +951,7 @@ YAML + env (extends repo `config.py`). structlog JSON logs with `request_id`, `e
 | Account attack | failed logins | lock, rate limit, Argon2, CSRF | brute-force test |
 | Ledger imbalance / cache drift | balance and cache-vs-ledger jobs | halt on non-zero, critical alert | tamper test |
 | Money created by funding/reset | funding invariant | `SYSTEM:USER_FUNDING` account | property test (12.2) |
-| Data-source change (Binance schema/unit) | schema checks | audit step 3.9 | schema test |
+| **[SUPERSEDED: Bybit-only now]** Data-source change (Binance schema/unit) | schema checks | audit step 3.9 | schema test |
 
 ---
 
@@ -1029,12 +1032,12 @@ MVP about 65 + Stretch 1 25 + Stretch 2 25 + Stretch 3 15 = about 130 working da
 - (R4) Effort 130-150 days vs an unknown deadline; MVP is about 65.
 - (R5) Disk/bandwidth: about 2 GB for the MVP, up to about 16 GB for the full four-symbol window (process-and-delete).
 - (R6) FinBERT scoring time on CPU (subsample or a free GPU).
-- (R7) Data terms: Binance archive terms not read; Benzinga content is scraped (academic use only); FNSPID CC BY-NC; FinBERT CC BY-NC-SA.
+- **[SUPERSEDED: Bybit-only now]** (R7) Data terms: Binance archive terms not read; Benzinga content is scraped (academic use only); FNSPID CC BY-NC; FinBERT CC BY-NC-SA.
 - (R8) Alpaca free-tier history is REPORTED, not tested (PATH B only).
 - (R9) Regime: one calm 2023 window.
 - (R10) CPU training budget: measured steps/s decides the number of seeds.
 
-**UNVERIFIED items still open:** Binance tick/lot filters; ETH/BNB first archive date; Tardis 2023-07-01 sample; Benzinga timezone/DST/date range; HF multisource dataset terms; FinBERT file size/max length; crypto-news free sources; FinBERT throughput; LOBSTER sample list; Crypto Lake sample symbols; encoder inference latency.
+**[SUPERSEDED: Bybit-only now]** **UNVERIFIED items still open:** Binance tick/lot filters; ETH/BNB first archive date; Tardis 2023-07-01 sample; Benzinga timezone/DST/date range; HF multisource dataset terms; FinBERT file size/max length; crypto-news free sources; FinBERT throughput; LOBSTER sample list; Crypto Lake sample symbols; encoder inference latency.
 
 ---
 
