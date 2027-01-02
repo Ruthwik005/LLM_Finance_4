@@ -1,7 +1,9 @@
 # Quoteo dealer backend
 
+See [the operating guide](../../docs/MARKET_DATA.md) for live data, replay, model compatibility and verification.
+
 FastAPI backend for **Quoteo**, a simulated broker where users trade against an AI market maker.
-**SIMULATION. Virtual money only.** Market data is a replay of a historical or *synthetic* book; synthetic data is always
+**SIMULATION. Virtual money only.** Market data is public live data or a replay of a historical or *synthetic* book; synthetic data is always
 labelled as such (`data_source` in `/api/replay/clock` and admin status).
 
 Contract: `docs/API_CONTRACT.md` (binding). Accounting rules: `docs/PROJECT_PLAN.md` section 6.
@@ -90,8 +92,7 @@ dealer/
   `unexplained = ledger_net - seam - (spread + inventory_effect + fees - restock_cost)` is shown on the admin P&L and must be 0.00.
 * **Explanations**: stored per fill at trade time (`fills.fields_json`), rendered by deterministic templates
   (FACT / RULE / MODEL sections; MODEL lines only list numbers). Mark-outs (10 s, 1 m, 5 m) are computed from replay data.
-* **Trader safety**: trader serializers never expose AI inventory, predictions, profit or the historical date
-  (`display_ts_ms` is shifted to a fixed demo date; admins see true historical ms in logs).
+* **Trader safety**: trader serializers never expose AI inventory, predictions, or dealer profit. Traders see the original UTC market time.
 * **Auth**: Argon2id, `dealer_session` httpOnly SameSite=Lax cookie, CSRF header on every non-GET (except login/register),
   5 failed logins lock for 15 min, in-memory rate limits, enumeration-safe registration, admin idle timeout, kill switch
   requires the admin password.
@@ -127,13 +128,7 @@ the three symbols concurrently on worker threads (event-loop lag stays below 2 m
 * **One quoter instance per symbol** (the serving quoter keeps rolling per-instrument state and is not thread-safe), each behind a
   lock. If a timed-out call is still running, the next step does not queue behind it: that symbol falls back immediately
   (`model busy: previous inference still running`). Rolling state is reset on every session change and replay restart.
-* **State** sent to `predict()`: the contract scalars (bp units; `vol_1m_bp` is the 1-minute volatility) plus `window` = last 120
-  rows of the `len(FEATURE_NAMES)` (45) `ai_models` training features computed by the shared
-  `ai_models.quoteo_train.compute_features` (import-light: numpy + pandas only) over the replay grid (from the 5 book levels, trades, depth bands and OFI)
-  and `feature_names`. If that window cannot be built (ai_models not importable, replay data without levels 2-5, feature
-  error) the symbol is flagged `degraded` (reason in the state dict and the quote's fallback reason) and the RULE quoter is
-  used: the backend never falls back to an 8-feature or mean-filled window. `serving/quoter.py`
-  converts `vol_1m_bp` to the training per-step unit (divide by sqrt(120)) and accepts contract names in a window.
+* **State** includes the exported sequence length of 45 ordered training features, aligned UTC timestamps, private state and model-specific news. A gap restarts warm-up. Invalid model input selects the rule fallback only on healthy data.
 * **Validation**: non-dict, missing/NaN/inf outputs, exceptions and >`model_timeout_ms` (10..1000) answers fall back to the FOIC
   rule quoter for that step (`mode: "fallback"`, reason in `/admin/quotes/live` and in the stored explanation, `fallback_count`).
   Wild but finite outputs are clamped by the risk layer and the clamps are listed as `RULE` adjustments. Malformed `signals` are

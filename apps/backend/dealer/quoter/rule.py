@@ -29,6 +29,15 @@ class RuleQuoter:
         else:
             dev = (inv - tgt) / max(1e-9, tgt)
         center = -max(-1.0, min(1.0, dev)) * self.max_skew
+        if self.variant == "adaptive":
+            # vol is bp per sqrt(minute), gamma is inverse bp per normalised inventory.
+            # Reservation offset in bp. Defaults are experimental, not fitted.
+            from ..config import settings
+            flow = abs(state["flow_imbalance_10s"])
+            depth = state["top_depth_units"]
+            hs += min(2., 1/(1+depth)) + .5*flow + .5*abs(dev)
+            reservation = settings.gamma * dev * vol**2 * settings.horizon_min
+            center = max(-self.max_skew, min(self.max_skew, center - reservation))
         # tiny, bounded microstructure lean from imbalance
         center += max(-0.5, min(0.5, 0.3 * float(state.get("imbalance", 0.0))))
         return {"center_bp": center, "half_spread_bp": hs, "bid_split": 0.4, "ask_split": 0.4}

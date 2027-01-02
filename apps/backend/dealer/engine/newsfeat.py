@@ -39,3 +39,19 @@ def step_features(now_ms: float, events: list[tuple[float, float]], halflife_min
     dt = now_ms - last_avail
     return {"news_score": acc * math.exp(-lam * dt), "news_count_30m": float(cnt),
             "news_mins_since_last": min(dt / 60_000.0, CAP_MIN), "has_news": 1 if cnt > 0 else 0, "news_max_abs": mx}
+
+
+def load_btc_news(path):
+    """Offline FinBERT scores with real publication and availability times."""
+    import pandas as pd
+    if not path:
+        return []
+    frame = pd.read_parquet(path).sort_values("available_ms")
+    result = []
+    for row in frame.itertuples(index=False):
+        published = pd.Timestamp(row.published_at_utc)
+        if (row.symbol != "BTCUSDT" or published.tz is None or not -1 <= row.score <= 1
+                or row.available_ms < int(published.timestamp()*1000) + DELAY_MS):
+            raise ValueError("invalid matched BTC news")
+        result.append((int(row.available_ms), float(row.score)))
+    return result

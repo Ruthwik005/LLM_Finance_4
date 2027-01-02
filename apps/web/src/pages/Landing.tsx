@@ -80,7 +80,7 @@ export default function Landing() {
         <div className="lg:col-start-1 lg:row-start-1">
           <motion.span initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="chip border-brand/40 bg-brand/10 text-brand mb-5"><Sparkles size={12} />Trade against an AI market maker</motion.span>
           <motion.h1 initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: .05 }} className="text-[40px] leading-[1.04] font-extrabold tracking-tight sm:text-6xl">Practice trading <br className="hidden sm:block" />with <span className="grad-text">nothing at stake</span>.</motion.h1>
-          <motion.p initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: .12 }} className="mt-4 max-w-xl text-base sm:text-lg text-muted">Quoteo is a broker-style simulator. Every price you see is posted by our AI dealer, and every order is filled from those prices. Learn order types, slippage and tolerance on a replay of real-style markets, with 100,000 virtual dollars.</motion.p>
+          <motion.p initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: .12 }} className="mt-4 max-w-xl text-base sm:text-lg text-muted">Quoteo is a broker-style simulator. Every price you see is posted by our AI dealer, and every order is filled from those prices. Learn order types, slippage and tolerance with simulated orders, with 100,000 virtual dollars.</motion.p>
         </div>
         <div className="order-3 lg:order-none lg:col-start-1 lg:row-start-2">
           <ul className="grid gap-3 text-sm sm:grid-cols-3 max-w-2xl">
@@ -102,11 +102,11 @@ export default function Landing() {
             </Field>
             {mode === 'register' && <>
               <Field id="pw2" label="Confirm password"><input id="pw2" type={show ? 'text' : 'password'} autoComplete="new-password" className="input" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field>
-              <label className="flex items-start gap-2.5 text-sm text-muted"><input type="checkbox" checked={terms} onChange={(e) => setTerms(e.target.checked)} className="mt-1 h-4 w-4 accent-[rgb(var(--brand))]" />Virtual money only. No real trading. I understand prices are a replay of past data.</label></>}
+              <label className="flex items-start gap-2.5 text-sm text-muted"><input type="checkbox" checked={terms} onChange={(e) => setTerms(e.target.checked)} className="mt-1 h-4 w-4 accent-[rgb(var(--brand))]" />Virtual money only. No real trading. All orders stay inside the simulator.</label></>}
             {err && <p role="alert" className="rounded-xl border border-neg/40 bg-neg/10 px-3 py-2 text-sm text-neg">{err}</p>}
             <button className="btn-primary w-full h-11" disabled={busy}>{busy ? <Loader2 size={16} className="animate-spin" /> : null}{mode === 'login' ? 'Log in' : 'Create account'}<ArrowRight size={16} /></button>
           </form>
-          {mode === 'login' && <>
+          {mode === 'login' && (import.meta.env.DEV || import.meta.env.VITE_MOCK === '1') && <>
             <div className="my-4 flex items-center gap-3 text-xs text-faint"><span className="h-px flex-1 bg-line" />or<span className="h-px flex-1 bg-line" /></div>
             <button className="btn-ghost w-full h-11" disabled={busy} onClick={() => login('demo@dealer.local', 'Demo@12345')}><Sparkles size={16} className="text-brand" />Try the demo account</button>
             <button className="mt-2 flex w-full items-center justify-center gap-1.5 text-xs text-muted hover:text-fg" disabled={busy} onClick={() => login('admin@dealer.local', 'Admin@12345')}><Shield size={13} />Open admin demo</button>
@@ -116,7 +116,7 @@ export default function Landing() {
         </motion.div>
       </section>
       <Marquee />
-      <p className="mx-auto max-w-3xl px-4 py-8 text-center text-xs text-muted">Quoteo is an educational simulation. Prices shown are a replay of historical or synthetic data and are not live. Crypto instruments are presented stock-style for learning. There is no real money, no real trading, and nothing here is investment advice. The ticker above is illustrative.</p>
+      <p className="mx-auto max-w-3xl px-4 py-8 text-center text-xs text-muted">Quoteo is an educational simulation. Reference prices may be live, historical or synthetic. Crypto instruments are presented stock-style for learning. There is no real money, no real trading, and nothing here is investment advice. The ticker above is illustrative.</p>
     </div>
   )
 }

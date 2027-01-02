@@ -531,9 +531,12 @@ LADDER: dict[str, dict] = {
     "E1a": {"desc": "E1 without BC (RL only, no expert data)", "encoder": {"kind": "tcn"}, "policy": {"algo": "td3", "use_signals": True, "use_news": False, "bc": {"lambda0": 0.0, "expert_buffer_frac": 0.0}}},
     "E1b": {"desc": "E1 without signals", "encoder": {"kind": "tcn"}, "policy": {"algo": "td3", "use_signals": False, "use_news": False}},
     "E2": {"desc": "E1 + MARKET-WIDE news (real; the benefit claim is tested against E2p)", "encoder": {"kind": "tcn"}, "policy": {"algo": "td3", "use_signals": True, "use_news": True}},
-    "E2p": {"desc": "E2 with news SCORES SHUFFLED across headlines (placebo: same arrival times, no information)", "encoder": {"kind": "tcn"}, "policy": {"algo": "td3", "use_signals": True, "use_news": True, "news_placebo": True}},
+    "E2p": {"desc": "E2 with news signs randomised (placebo: same arrival times, no information)", "encoder": {"kind": "tcn"}, "policy": {"algo": "td3", "use_signals": True, "use_news": True, "news_placebo": True}},
     "E3": {"desc": "E1 + feature-axis MHA encoder", "encoder": {"kind": "tcn_mha"}, "policy": {"algo": "td3", "use_signals": True, "use_news": False}},
     "E3b": {"desc": "E1 with Transformer time-pooled encoder", "encoder": {"kind": "transformer"}, "policy": {"algo": "td3", "use_signals": True, "use_news": False}},
+    "SAC": {"desc": "SAC without demonstrations", "encoder": {"kind": "tcn"},
+            "policy": {"algo": "sac", "use_signals": True, "use_news": False,
+                       "bc": {"lambda0": 0., "expert_buffer_frac": 0.}}},
     "E4": {"desc": "E1 with SAC+BC instead of TD3+BC", "encoder": {"kind": "tcn"}, "policy": {"algo": "sac", "use_signals": True, "use_news": False}},
     "E5": {"desc": "E3 + E4 + market-wide news (final stack)", "encoder": {"kind": "tcn_mha"}, "policy": {"algo": "sac", "use_signals": True, "use_news": True}},
 }
@@ -838,8 +841,8 @@ def finalize_replay_frame(df: pd.DataFrame) -> pd.DataFrame:
     df["spread"] = df["ask_px"] - df["bid_px"]
     tot = (df["bid_qty"] + df["ask_qty"]).replace(0, np.nan)
     df["microprice"] = ((df["bid_px"] * df["ask_qty"] + df["ask_px"] * df["bid_qty"]) / tot).fillna(df["mid"])
-    df["last_px"] = df["last_px"].ffill().fillna(df["mid"])
-    df["vwap"] = df["vwap"].fillna(df["last_px"])
+    df["last_px"] = df["last_px"].astype(float).ffill().fillna(df["mid"])
+    df["vwap"] = df["vwap"].astype(float).fillna(df["last_px"])
     df = df[REPLAY_COLUMNS]
     df = df.astype({"ts_ms": "int64", "stale_ms": "int32", "n_quote_updates": "int16", "trade_n": "int32",
                     "gap_flag": "bool"})
@@ -997,7 +1000,8 @@ def compute_features(df: pd.DataFrame, warmup: int) -> tuple[np.ndarray, np.ndar
     f["spread_bp_mean_120"] = _rs(spread_bp, 120) / 120.0
     f.update(_depth_features(df, mid, bq, aq))
     X = np.stack([f[name] for name in FEATURE_NAMES], axis=1).astype(np.float32)
-    X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
+    if not np.isfinite(X).all():
+        raise ValueError("non-finite engineered features")
     valid = np.arange(n) >= warmup
     return X, valid
 
@@ -1126,6 +1130,9 @@ def build_split(cfg: dict, dates: list[str], out: Path, rdir: Path, sym: str, da
             ts_all[sl] = part.ts_ms.to_numpy(); gap_all[sl] = part.gap_flag.to_numpy(); day_all[sl] = day_offset + di
             pos += m; seg_rows += m
         carry = _carry_tail(df)
+    # No encoder history or rolling feature may include a gap.
+    last_gap = np.maximum.accumulate(np.where(gap_all, np.arange(n), -n-warm))
+    valid_all &= np.arange(n) - last_gap > warm
     Xr.flush()
     for a in arrs.values():
         a.flush()
@@ -1149,7 +1156,7 @@ def stage_features(cfg: dict, a=None) -> None:
     if missing:
         raise SystemExit(f"configured split day file(s) missing in {rdir}/{sym}: {missing} (refusing to shift the splits silently)")
     fdir = run_dir(cfg, "features")
-    chash = stable_hash({k: cfg[k] for k in ("data", "splits", "features", "labels")})
+    chash = stable_hash(["gap-v2", {k: cfg[k] for k in ("data", "splits", "features", "labels")}])
     fresh_stage(cfg, "features", paths=[fdir])
     fdir = run_dir(cfg, "features")
     meta_p = fdir / "features.json"
@@ -1399,7 +1406,7 @@ def _causality_check(cfg: dict) -> dict:
         return {"ok": True, "detail": "no data"}
     df = pd.read_parquet(p).iloc[:6000]
     full, _ = compute_features(df, cfg["features"]["warmup_steps"])
-    cut = 4000
+    cut = min(4000, len(df) * 2 // 3)
     part, _ = compute_features(df.iloc[:cut + 1], cfg["features"]["warmup_steps"])
     a, b = full[cut], part[cut]
     ok = bool(np.allclose(a, b, rtol=1e-5, atol=1e-5, equal_nan=True))
@@ -2393,6 +2400,14 @@ def stage_news_score(cfg: dict, a) -> None:
     if not Path(news_path).exists():
         raise SystemExit(f"{news_path} not found. Real news: run the news-download stage (needs HF_TOKEN). Or use --set news.enabled=false --set policy.use_news=false.")
     news = pd.read_parquet(news_path)
+    if nc.get("matched") or nc.get("scope") == "matched":
+        if not nc["matched"] or nc["scope"] != "matched" or cfg["data"]["symbol"] != "BTCUSDT":
+            raise ValueError("BTC matching requires both news.matched=true and news.scope=matched")
+        news = news[news.headline.str.contains(r"(?i)\b(?:bitcoin|btc(?:usdt|usd)?)\b", na=False)]
+    if "time_precision" in news:
+        news = news[~news.time_precision.isin(["day", "date"])]
+    if a.time_shift_days < 0 or nc["delay_s"] < 0:
+        raise ValueError("negative news delay would expose future information")
     t_lo = pd.Timestamp(cfg["data"]["start"], tz="UTC") - pd.Timedelta(days=1)       # only headlines that can matter for this window
     t_hi = pd.Timestamp(cfg["data"]["end"], tz="UTC") + pd.Timedelta(days=2)
     news = news[(news.published_at_utc >= t_lo) & (news.published_at_utc < t_hi)]
@@ -2424,10 +2439,17 @@ def stage_news_score(cfg: dict, a) -> None:
     j = news.merge(cache[["news_id", "score"]], on="news_id")
     avail = pd.to_datetime(j.published_at_utc, utc=True).dt.as_unit("ms").astype("int64").to_numpy() + int(nc["delay_s"] * 1000) \
         + int(a.time_shift_days * 86_400_000)
+    if not np.isfinite(j.score).all() or (j.score.abs()>1).any() or j.published_at_utc.isna().any():
+        raise ValueError("invalid news timeline")
+    if backend == "finbert" and nc.get("matched"):
+        timeline = j[["headline", "score", "published_at_utc"]].copy()
+        timeline["available_ms"] = avail
+        timeline["symbol"] = "BTCUSDT"
+        _atomic_parquet(timeline, ndir / "btc_finbert.parquet")
     fdir = run_dir(cfg, "features", create=False)
     train_stats = None
     rng = np.random.default_rng(int(nc.get("placebo_seed", 0)))
-    plc_score = rng.permutation(j.score.to_numpy())             # PLACEBO: keep arrival times, destroy the time-sentiment link
+    plc_score = rng.choice([-1., 1.], len(j)) * j.score.to_numpy()             # PLACEBO: randomise signs without using future scores
     for name in ("train", "val", "test"):
         ts = np.load(fdir / name / "meta.npz")["ts_ms"]
         feats = news_step_features(ts, avail, j.score.to_numpy(), nc["decay_halflife_min"])
@@ -3023,11 +3045,15 @@ class EnvData:
         counts = np.diff(np.r_[seg_first, self.n])
         pos = i - np.repeat(seg_first, counts)
         gcum = np.cumsum(self.gap.astype(np.int64))
-        j = np.minimum(i + T + 2, self.n - 1)
-        ok = self.valid & (pos >= warm) & (i >= rl_start_row) & (i + T + 2 < self.n) & (self.seg[j] == self.seg) & (gcum[j] - gcum == 0)
+        tail = max(120, int(cfg["env"].get("markout_steps", 20)), max(MARKOUT_STEPS.values()))
+        j = np.minimum(i + T + tail, self.n - 1)
+        ok = self.valid & (pos >= warm) & (i >= rl_start_row) & (i + T + tail < self.n) & (self.seg[j] == self.seg) & (gcum[j] - gcum == 0)
         emb_ok = np.empty(self.n, bool)                      # rows whose encoder window was invalid have an all-zero embedding
         for c0 in range(0, self.n, 1_000_000):
             emb_ok[c0:c0 + 1_000_000] = np.asarray(np.abs(self.emb[c0:c0 + 1_000_000, :4]).sum(1) > 0)
+        if self.sig is not None and split == "train":
+            missing = np.r_[0, np.cumsum(~np.isfinite(self.sig).all(axis=1))]
+            ok &= missing[j+1] == missing[i]
         ok &= emb_ok
         self.starts = np.flatnonzero(ok)
         if len(self.starts) == 0:
@@ -3064,7 +3090,9 @@ class VecMMEnv:
             data.load_levels()
         self.rng = np.random.default_rng(seed)
         self.T = int(episode_steps or self.c["episode_steps"])
-        self.lat = int(self.c["latency_steps"])
+        self.lat = max(int(self.c["latency_steps"]), int(self.c.get("cancel_latency_steps", 0)))
+        if self.lat < 0 or not 0 <= self.c.get("queue_cancel_frac", 0) <= 1 or self.c.get("impact_bp", 0) < 0:
+            raise ValueError("invalid execution assumptions")
         self.reward_mode = str(self.c.get("reward_mode", "mtm"))             # mtm (default) | markout
         self.markout_steps = int(self.c.get("markout_steps", 20))
         self.use_signals, self.use_news, self.auto_reset = use_signals, use_news, auto_reset
@@ -3211,6 +3239,14 @@ class VecMMEnv:
         buy_q, sell_q = fb1 + fb2, fa1 + fa2                 # dealer buys at bids, sells at asks
         cash_flow = -(b1 * fb1 + b2 * fb2) + (a1 * fa1 + a2 * fa2)
         fee = c["fee_bp"] / 1e4 * (b1 * fb1 + b2 * fb2 + a1 * fa1 + a2 * fa2)
+        # Conservative surcharge for delayed quotes marketable on arrival.
+        taker = c.get("taker_fee_bp", c["fee_bp"])
+        crossed = (b1*fb1*(b1 >= d.ask_px[i]) + b2*fb2*(b2 >= d.ask_px[i])
+                   + a1*fa1*(a1 <= d.bid_px[i]) + a2*fa2*(a2 <= d.bid_px[i]))
+        fee += (taker - c["fee_bp"]) * crossed / 1e4
+        # Optional linear participation cost in bp per side-volume traded.
+        impact = c.get("impact_bp", 0.) * mid0 * (buy_q**2 + sell_q**2) / (1e4 * c["volume_per_side_frac"] * self.zmax)
+        cash_flow -= impact
         z_old = self.z
         self.z = z_old + buy_q - sell_q
         self.cash = self.cash + cash_flow - fee
@@ -3227,7 +3263,9 @@ class VecMMEnv:
             core = (midk * buy_q - (b1 * fb1 + b2 * fb2)) + ((a1 * fa1 + a2 * fa2) - midk * sell_q)
         else:
             core = dmtm
+            core -= impact
         reward = 1e4 * (core - fee) / c["n_ref"] - inv_pen - c["churn_penalty"] * churn_bp
+        reward -= c.get("downside_penalty", 0.) * np.minimum(0., 1e4*(dmtm-fee)/c["n_ref"])**2
         self.prev_b1, self.prev_a1 = q["bid1"], q["ask1"]
         vol = c["volume_per_side_frac"] * self.zmax
         self.priv = np.stack([q["sb1"], q["sb2"], q["sa1"], q["sa2"]], axis=1) / vol
@@ -3236,7 +3274,7 @@ class VecMMEnv:
         self.t = self.t + 1
         self.ep_ret += reward
         done = self.t >= self.T
-        info = {"fill_buy_qty": buy_q, "fill_sell_qty": sell_q,
+        info = {"uptime": (sb1 + sb2 + sa1 + sa2) > 0, "impact": impact, "fill_buy_qty": buy_q, "fill_sell_qty": sell_q,
                 "fill_buy_px": np.where(buy_q > 0, (b1 * fb1 + b2 * fb2) / np.maximum(buy_q, 1e-12), np.nan),
                 "fill_sell_px": np.where(sell_q > 0, (a1 * fa1 + a2 * fa2) / np.maximum(sell_q, 1e-12), np.nan),
                 "z": self.z.copy(), "mid": mid1, "equity": self.cash + self.z * mid1, "row": j,
@@ -3331,7 +3369,7 @@ def rollout(env: VecMMEnv, act_fn, starts: np.ndarray) -> dict:
     env.auto_reset = False
     obs = env.reset(starts)
     T, n = env.T, env.n
-    keys = ["equity", "z", "buy_q", "sell_q", "buy_px", "sell_px", "mid", "row", "bid1", "ask1", "mkt_spread_bp", "spread_capture", "fee", "reward"]
+    keys = ["equity", "z", "buy_q", "sell_q", "buy_px", "sell_px", "mid", "row", "bid1", "ask1", "mkt_spread_bp", "spread_capture", "fee", "reward", "uptime", "impact"]
     rec = {k: np.zeros((T, n)) for k in keys}
     for t in range(T):
         nobs, r, done, info = env.step(act_fn(obs))
@@ -3339,6 +3377,7 @@ def rollout(env: VecMMEnv, act_fn, starts: np.ndarray) -> dict:
                      ("sell_px", "fill_sell_px"), ("mid", "mid"), ("row", "row"), ("bid1", "quote_bid1"), ("ask1", "quote_ask1"),
                      ("mkt_spread_bp", "market_spread_bp"), ("spread_capture", "spread_capture"), ("fee", "fee")):
             rec[k][t] = info[v]
+        rec["uptime"][t], rec["impact"][t] = info["uptime"], info["impact"]
         rec["reward"][t] = r
         obs = nobs
     rec["starts"] = np.asarray(starts)
@@ -3392,12 +3431,20 @@ def episode_metrics(rec: dict, data, tick: float, n_ref: float) -> dict:
     adv_ratio = float(np.concatenate(adv).mean()) if sum(len(a) for a in adv) else float("nan")
     spread_cap = rec["spread_capture"].sum(0)
     fee = rec["fee"].sum(0)
-    return {"episodes": int(eq.shape[1]), "EPnL_mean": float(epnl.mean()), "EPnL_std": float(epnl.std()),
+    downside = np.sqrt(np.mean(np.minimum(0., dmean)**2))
+    impact = rec["impact"].sum(0)
+    future = data.mid[rows + 20]
+    adverse = ((rec["sell_q"] - rec["buy_q"]) * (future - rec["mid"])).sum(0)
+    return {"gross_pnl": float((epnl + fee + impact).mean()), "net_pnl": float(epnl.mean()),
+            "Sortino_daily": float(dmean.mean()/downside) if len(dmean)>1 and downside>0 else None,
+            "quote_uptime": float(rec["uptime"].mean()), "impact_cost": float(impact.mean()),
+            "adverse_cost_10s": float(adverse.mean()), "turnover_Nref": float((sell_val+buy_val).mean()/n_ref),
+            "episodes": int(eq.shape[1]), "EPnL_mean": float(epnl.mean()), "EPnL_std": float(epnl.std()),
             "EPnL_bp_Nref": float(1e4 * epnl.mean() / n_ref), "MAP": float(map_.mean()), "RPT": float(np.nanmean(rpt)) if ok.any() else float("nan"),
-            "PnLMAP": float(np.nanmean(pnlmap)), "Sharpe_daily": sharpe, "max_drawdown": float(mdd.mean()),
+            "PnLMAP": float(np.nanmean(pnlmap)) if np.isfinite(pnlmap).any() else float("nan"), "Sharpe_daily": sharpe, "max_drawdown": float(mdd.mean()),
             "fill_rate": float(fills.mean()), "inventory_half_life_steps": _ar1_half_life(z), "quote_update_rate": float(qchg.mean()),
             "adverse_selection_ratio": adv_ratio, "markout_bp": mo, "attribution": {"spread_captured": float(spread_cap.mean()),
-            "inventory_effect": float((epnl - spread_cap + fee).mean()), "fees": float(-fee.mean())},
+            "inventory_effect": float((epnl - spread_cap + fee + impact).mean()), "fees": float(-fee.mean())},
             "abs_inventory_frac": float(absz.mean() / 1.0), "epnl_per_episode": epnl.tolist()}
 
 
@@ -3419,13 +3466,16 @@ def _load_split(fdir, name):
 
 
 def signal_metrics(p: np.ndarray, y: np.ndarray, prior: np.ndarray) -> dict:
-    from sklearn.metrics import balanced_accuracy_score, f1_score, log_loss
+    from sklearn.metrics import balanced_accuracy_score, f1_score, log_loss, precision_score, recall_score
     p = np.asarray(p, np.float64)
     p = p / p.sum(1, keepdims=True)
     pred = p.argmax(1)
     pp = np.tile(prior, (len(y), 1))
     lab = list(range(N_CLASSES))
     return {"n": int(len(y)), "logloss": float(log_loss(y, p, labels=lab)), "logloss_prior": float(log_loss(y, pp, labels=lab)),
+            "accuracy": float((pred == y).mean()),
+            "precision_macro": float(precision_score(y, pred, average="macro", labels=lab, zero_division=0)),
+            "recall_macro": float(recall_score(y, pred, average="macro", labels=lab, zero_division=0)),
             "macro_f1": float(f1_score(y, pred, average="macro", labels=lab)),
             "macro_f1_prior": float(f1_score(y, np.full(len(y), prior.argmax()), average="macro", labels=lab)),
             "balanced_acc": float(balanced_accuracy_score(y, pred)), "ece": ece_top_label(p, y),
@@ -3443,7 +3493,7 @@ def stage_signals(cfg: dict, a=None) -> None:
     lgb = import_lightgbm()
     sc = cfg["signals"]
     up = upstream_id(cfg)
-    chash = stable_hash({"signals": sc, "seed": cfg["seed"], **up})
+    chash = stable_hash({"oof_method": "expanding-v2", "signals": sc, "seed": cfg["seed"], **up})
     fresh_stage(cfg, "signals", ckpt_subdirs=["signals"], paths=[run_dir(cfg, "signals")])
     sdir = run_dir(cfg, "signals")
     if is_done(cfg, "signals", chash) and (sdir / "signals_report.json").exists():
@@ -3465,6 +3515,8 @@ def stage_signals(cfg: dict, a=None) -> None:
     Xte, yte, vte = _load_split(fdir, "test")
     ntr, nva = len(Xtr), len(Xva)
     stride, emb, vemb = int(sc["train_stride"]), int(sc["embargo_steps"]), int(sc["val_embargo_steps"])
+    if min(emb, vemb) < max(HORIZONS) or nva//3 <= vemb:
+        raise ValueError("insufficient validation or embargo for prediction horizon")
     # val thirds: ES | CAL | EVAL with embargo trimmed between blocks
     third = nva // 3
     blocks = {"es": (0, third - vemb), "cal": (third, 2 * third - vemb), "eval": (2 * third, nva)}
@@ -3536,7 +3588,9 @@ def stage_signals(cfg: dict, a=None) -> None:
         sig["test"][:, 3 * j:3 * j + 3] = st_
         # out-of-fold on train: K contiguous blocks, purge+embargo around each block
         K = int(sc["oof_folds"]); edges = np.linspace(0, ntr, K + 1).astype(int)
-        oof = np.tile(prior.astype(np.float32), (ntr, 1))
+        # No prior, calibration or iteration selection from later blocks. Exclude
+        # initial untrainable rows from policy starts instead of imputing signals.
+        oof = np.full((ntr, N_CLASSES), np.nan, dtype=np.float32)
         oparams = dict(params)
         for k in range(K):
             a_, b_ = edges[k], edges[k + 1]
@@ -3545,13 +3599,13 @@ def stage_signals(cfg: dict, a=None) -> None:
                 oof[a_:b_] = np.load(fp)
                 log(f"H={H}: OOF fold {k + 1}/{K} already done (resuming), skipping")
                 continue
-            tr_i = idx[(idx < a_ - emb) | (idx >= b_ + emb)]
+            tr_i = idx[idx < a_ - emb]
             if len(tr_i) >= 1000:
-                m_k = lgb.train(oparams, lgb.Dataset(Xtr_all[tr_i], yj[tr_i]), num_boost_round=best)
+                m_k = lgb.train(oparams, lgb.Dataset(Xtr_all[tr_i], yj[tr_i]), num_boost_round=sc["n_estimators"])
                 ii = np.arange(a_, b_)[vtr[a_:b_]]
                 for s in range(0, len(ii), 400_000):
                     kk = ii[s:s + 400_000]
-                    oof[kk] = apply_calibrator(cal, m_k.predict(Xtr_all[kk]))
+                    oof[kk] = m_k.predict(Xtr_all[kk])
             atomic_save_npy(fp, oof[a_:b_].copy())
             log(f"H={H}: OOF fold {k + 1}/{K} done (unit saved)")
         sig["train"][:, 3 * j:3 * j + 3] = oof
@@ -3564,7 +3618,9 @@ def stage_signals(cfg: dict, a=None) -> None:
         full["ece_uncalibrated"] = ece_top_label(raw_e, yva[ev_i, j])
         te_i = np.flatnonzero(vte & (yte[:, j] >= 0))
         tm = signal_metrics(sig["test"][te_i, 3 * j:3 * j + 3].astype(np.float64), yte[te_i, j], prior)
-        oo = idx_all
+        oo = idx_all[np.isfinite(oof[idx_all]).all(axis=1)]
+        if not len(oo):
+            raise ValueError("no causal OOF rows, increase training span")
         conf_gap = float(oof[oo].max(1).mean() - pe.max(1).mean())
         alarm = (full["balanced_acc"] > (0.55 if H <= 20 else 0.65 if H >= 600 else 1.0)) or \
                 ((full["logloss_prior"] - full["logloss"]) / full["logloss_prior"] > 0.15)
@@ -4105,7 +4161,7 @@ def stage_policy(cfg: dict, a=None, *, mode: str = "scratch", init_from: str | N
 # =====================================================================================================================
 # 18. EVALUATION: expert tuning (tune), rule experts + policies on TEST (evaluate), ladder E0..E5/E2p, fee sweep, signal report, dealer gate
 # =====================================================================================================================
-FILLS = ["snapshot_approx", "conservative"]
+FILLS = ["snapshot_approx", "conservative", "queue_aware"]
 
 
 def run_rule(name: str, params: dict, data: EnvData, cfg: dict, starts, fill: str, d_override=None, seed=0) -> tuple[dict, dict]:
@@ -4197,7 +4253,7 @@ def write_eval_report(cfg: dict, out: Path, rows: list[dict], results: dict, spl
     md = [f"# Evaluation ({split} split) - run `{cfg['run_name']}`", ""]
     if syn:
         md += ["> **SYNTHETIC DATA. These numbers are a smoke test of the pipeline, not evidence of any trading skill.**", ""]
-    md += ["Episodes per row: %d, steps per episode: %d, fills: snapshot_approx (optimistic) and conservative." % (cfg["evaluate"]["episodes"], cfg["env"]["episode_steps"]), "",
+    md += ["Episodes per row: %d, steps per episode: %d, fills: snapshot_approx (optimistic), conservative and queue_aware." % (cfg["evaluate"]["episodes"], cfg["env"]["episode_steps"]), "",
            md_table(rows), "", "Markout (bp per unit, + = good for the dealer) and attribution, snapshot_approx:", ""]
     for k, m in results.items():
         if k.endswith("snapshot_approx"):
@@ -4222,7 +4278,7 @@ def evaluate_all(cfg: dict, policies: list[str], split: str, out_tag: str = "", 
     foic_p = {"d": cfg["policy"]["expert"]["d"]}
     for name, params in (("foic", foic_p), ("liic", experts["liic"]), ("ltiic", experts["ltiic"])):
         for fill in FILLS:
-            m, rec = run_rule(name, params, data, cfg, starts, fill, params.get("d"))
+            m, rec = run_rule(name, params, data, cfg, starts, fill)
             rows.append({"model": f"E0 {name.upper()}", "fill": fill, **m}); recs[(name, fill)] = m["epnl_per_episode"]
             results[f"E0_{name}_{fill}"] = m
     for spec in policies:
@@ -4235,9 +4291,11 @@ def evaluate_all(cfg: dict, policies: list[str], split: str, out_tag: str = "", 
         res, st, ck = eval_policy_on_split(cfg, pdir, enc, split)
         for fill in FILLS:
             m = res[fill]
-            if np.array_equal(st, starts):
-                m["vs_LTIIC_paired_bootstrap"] = paired_bootstrap(np.array(m["epnl_per_episode"]), np.array(recs[("ltiic", fill)]))
+            if not np.array_equal(st, starts):
+                raise ValueError("unpaired evaluation starts")
+            m["vs_LTIIC_paired_bootstrap"] = paired_bootstrap(np.array(m["epnl_per_episode"]), np.array(recs[("ltiic", fill)]))
             rows.append({"model": f"{label} ({ck['arch']['algo']}+BC)", "fill": fill, **m}); results[f"{label}_{fill}"] = m
+    write_json(out / "experiment.json", {"config": cfg, "split": split, "starts": starts.tolist()})
     write_json(out / "results.json", results)
     write_eval_report(cfg, out, rows, results, split)
 
@@ -4307,7 +4365,7 @@ def stage_ladder(cfg: dict, a, ids: list[str] | None = None, seeds: list[int] | 
             tag = eid if sd == seeds[0] else f"{eid}_s{sd}"
             tags.append((tag, enc))
             unit = udir / f"{tag}.json"
-            chash = stable_hash({"ov": ov, "seed": sd, "base": {k: cfg[k] for k in ("encoder", "policy", "env", "evaluate")}, **upstream_id(cfg)})
+            chash = stable_hash({"fills": FILLS, "ov": ov, "seed": sd, "base": {k: cfg[k] for k in ("encoder", "policy", "env", "evaluate")}, **upstream_id(cfg)})
             if unit.exists() and read_json(unit).get("config_hash") == chash:
                 log(f"[ladder] {tag}: already done, skipping")
                 continue
@@ -4331,7 +4389,7 @@ def stage_ladder(cfg: dict, a, ids: list[str] | None = None, seeds: list[int] | 
     rows, recs = [], {}
     for name, params in (("foic", {"d": cfg["policy"]["expert"]["d"]}), ("liic", experts["liic"]), ("ltiic", experts["ltiic"])):
         for fill in FILLS:
-            m, _ = run_rule(name, params, data, cfg, starts, fill, params.get("d"))
+            m, _ = run_rule(name, params, data, cfg, starts, fill)
             rows.append({"model": f"E0 {name.upper()}", "fill": fill, **m}); recs[(name, fill)] = m["epnl_per_episode"]
             base_results[f"E0_{name}_{fill}"] = m
     for tag, enc in tags:
@@ -4340,9 +4398,10 @@ def stage_ladder(cfg: dict, a, ids: list[str] | None = None, seeds: list[int] | 
         u = read_json(udir / f"{tag}.json")
         for fill in FILLS:
             m = u["metrics"][fill]
-            if np.array_equal(np.asarray(u["starts"]), starts):
-                m["vs_LTIIC_paired_bootstrap"] = paired_bootstrap(np.array(m["epnl_per_episode"]), np.array(recs[("ltiic", fill)]))
-            rows.append({"model": f"{tag} ({u['algo']}+BC)", "fill": fill, **m}); base_results[f"{tag}_{fill}"] = m
+            if not np.array_equal(np.asarray(u["starts"]), starts):
+                raise ValueError("unpaired ladder starts")
+            m["vs_LTIIC_paired_bootstrap"] = paired_bootstrap(np.array(m["epnl_per_episode"]), np.array(recs[("ltiic", fill)]))
+            rows.append({"model": f"{tag} ({u['algo']})", "fill": fill, **m}); base_results[f"{tag}_{fill}"] = m
     write_json(base / "results.json", base_results)
     write_eval_report(cfg, base, rows, base_results, "test")
     mark_done(cfg, "ladder", stable_hash({"ids": ids, "seeds": seeds, "ms": multiseed}), {"units": len(pols)})

@@ -39,7 +39,7 @@ class Ctx:
         return csrf_for(self.sess.csrf_secret, self.sess.token_hash)
 
 
-def lookup_session(db: Session, token: str | None) -> tuple[User, SessionRow]:
+def lookup_session(db: Session, token: str | None, touch: bool = True) -> tuple[User, SessionRow]:
     if not token:
         raise ApiError("UNAUTHENTICATED", "Please sign in")
     row = db.get(SessionRow, token_hash(token))
@@ -56,7 +56,7 @@ def lookup_session(db: Session, token: str | None) -> tuple[User, SessionRow]:
         raise ApiError("UNAUTHENTICATED", "Admin session timed out")
     if user.status == "disabled":
         raise ApiError("FORBIDDEN", "This account is disabled")
-    if now - row.last_seen_ms > 20_000:
+    if touch and now - row.last_seen_ms > 20_000:
         row.last_seen_ms = now
         user.last_seen_ms = now
         db.commit()

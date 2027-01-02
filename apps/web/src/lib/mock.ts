@@ -199,7 +199,7 @@ function applyHouse(sym: string, userSide: 'BUY' | 'SELL', qty: number, price: n
 const NEWS_CFG: Record<string, { enabled: boolean; scope: string; source: string; backend: string }> = { 'sac-v7': { enabled: true, scope: 'market_wide', source: 'financial-news-multisource (yahoo_finance_felixdrinkall)', backend: 'finbert' }, 'sac-v6': { enabled: false, scope: 'none', source: '', backend: '' }, 'rule-foic-v1': { enabled: false, scope: 'none', source: '', backend: '' } }
 const curNews = () => (S.quoter === 'model' ? NEWS_CFG[S.model] : NEWS_CFG['rule-foic-v1']) ?? NEWS_CFG['rule-foic-v1']
 const newsStatus = () => ({ enabled: curNews().enabled, scope: curNews().scope, on: curNews().enabled && S.news })
-const clock = () => ({ display_ts_ms: S.disp, session_label: 'Day 1 · Session 1', status: (S.kill ? 'halted' : S.status) as any, speed: S.speed, market_open: true })
+const clock = () => ({ data_source: 'Synthetic demo data', market_ts_ms: S.disp, display_ts_ms: S.disp, session_label: 'Day 1 · Session 1', status: (S.kill ? 'halted' : S.status) as any, speed: S.speed, market_open: true })
 
 function requireUser() { if (!S.user) throw new MockErr('UNAUTHENTICATED', 'Not signed in', 401); return S.user }
 function requireAdmin() { const u = requireUser(); if (u.role !== 'admin') throw new MockErr('FORBIDDEN', 'Admin only', 403); return u }
@@ -316,7 +316,7 @@ function adminOverview() {
   const inv = INSTR.map((i) => { const h = S.house[i.symbol]; const scale = i.symbol === 'BTC' ? 1 : i.symbol === 'ETH' ? 10 : 150; return { symbol: i.symbol, qty: f2(h.qty, 2), avg_cost: f2(h.cost, i.price_dp), mark: S.mk[i.symbol].quote.mid, value: f2(h.qty * S.mk[i.symbol].mid), limit_min: f2(parseFloat(S.limits.min_inventory) * scale, 2), limit_max: f2(parseFloat(S.limits.max_inventory) * scale, 2), unrealised: f2(h.qty * (S.mk[i.symbol].mid - h.cost)), utilisation_pct: f2((h.qty / (parseFloat(S.limits.max_inventory) * scale)) * 100, 1) } })
   const eq = 412000 + inv.reduce((a, i) => a + parseFloat(i.value), 0)
   return { net_profit: f2(net), spread_earned: f2(S.pnl.spread), inventory_effect: f2(S.pnl.invfx), fees: f2(S.pnl.fees), restock_cost: f2(S.pnl.restock), unexplained: '0.00', equity: f2(eq), cash: '412000.00', inventory: inv, fills_today: S.logs.length, volume_today: f2(S.logs.reduce((a, l) => a + parseFloat(l.qty) * parseFloat(l.price), 0)),
-    status: { quoter_mode: S.quoter, model_version: S.quoter === 'model' ? 'sac-v7' : 'rule-foic-v1', kill_switch: S.kill, replay_status: S.kill ? 'halted' : S.status, data_age_ms: Math.round(rnd(80, 380)), fallback_count: 2, news: newsStatus() },
+    status: { data_source: 'Synthetic demo data', data_synthetic: true, quoter_mode: S.quoter, model_version: S.quoter === 'model' ? 'sac-v7' : 'rule-foic-v1', kill_switch: S.kill, replay_status: S.kill ? 'halted' : S.status, data_age_ms: Math.round(rnd(80, 380)), fallback_count: 2, news: newsStatus() },
     alerts: S.alerts.filter((a) => !a.acked), series: { t: S.series.t, net_profit: S.series.net.map((x) => f2(x)), inventory: S.series.inv.map((x) => f2(x)) } }
 }
 

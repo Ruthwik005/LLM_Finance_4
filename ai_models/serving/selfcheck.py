@@ -16,7 +16,7 @@ from ai_models.export.export_to_app import add_run_args, config_from_args
 from ai_models.quoteo_train import FEATURE_NAMES, run_dir
 
 
-def make_states(cfg: dict | None, n: int, seed: int = 0) -> list[dict]:
+def make_states(cfg: dict | None, n: int, seed: int = 0, length=64) -> list[dict]:
     rng = np.random.default_rng(seed)
     states = []
     if cfg is not None:
@@ -24,11 +24,12 @@ def make_states(cfg: dict | None, n: int, seed: int = 0) -> list[dict]:
         X = np.load(fdir / "X_raw.npy", mmap_mode="r")
         mid = np.load(fdir / "arrays" / "mid.npy", mmap_mode="r")
         valid = np.flatnonzero(np.load(fdir / "meta.npz")["valid"])
-        valid = valid[valid > 130]
+        times = np.load(fdir / "meta.npz")["ts_ms"]
+        valid = valid[valid >= length]
         for i in rng.choice(valid, n):
-            w = np.asarray(X[i - 119:i + 1], dtype=np.float64)
+            w = np.asarray(X[i - length + 1:i + 1], dtype=np.float64)
             last = dict(zip(FEATURE_NAMES, w[-1]))
-            states.append({"mid": float(mid[i]), "spread_bp": last["spread_bp"], "imbalance": last["imbalance"],
+            states.append({"window_ts_ms": times[i-length+1:i+1], "mid": float(mid[i]), "spread_bp": last["spread_bp"], "imbalance": last["imbalance"],
                            "micro_minus_mid_bp": last["micro_minus_mid_bp"], "ret_10s_bp": last["ret_20_bp"], "ret_1m_bp": last["ret_120_bp"],
                            "ret_5m_bp": last["ret_600_bp"], "vol_1m_bp": last["rvol_120_bp"], "flow_imbalance_10s": last["flow_imb_20"],
                            "inventory_norm": float(rng.uniform(-1, 1)), "cash_norm": 0.7, "has_news": float(rng.random() < 0.3),
@@ -38,6 +39,11 @@ def make_states(cfg: dict | None, n: int, seed: int = 0) -> list[dict]:
             states.append({"mid": 27000.0, "spread_bp": 0.04, "imbalance": float(rng.uniform(-1, 1)), "micro_minus_mid_bp": 0.0,
                            "ret_10s_bp": 0.0, "ret_1m_bp": 0.0, "ret_5m_bp": 0.0, "vol_1m_bp": 1.0, "flow_imbalance_10s": 0.0,
                            "inventory_norm": float(rng.uniform(-1, 1)), "cash_norm": 1.0, "has_news": 0, "news_score": 0.0})
+    for state in states:
+        if cfg is None:
+            state.update(window=rng.normal(size=(length, len(FEATURE_NAMES))), feature_names=list(FEATURE_NAMES),
+                         window_ts_ms=np.arange(1, length+1)*500)
+        state.update(ts_ms=int(state["window_ts_ms"][-1]), news_on=0, previous_quote=[0.0]*6)
     return states
 
 
@@ -45,7 +51,7 @@ def check(model_dir: str, cfg: dict | None = None, n: int = 300, timeout_ms: flo
     from ai_models.serving import load_quoter
     q = load_quoter(model_dir)
     env = q.env
-    states = make_states(cfg, n)
+    states = make_states(cfg, n, length=q.L)
     for s in states[:10]:                                   # warm-up (first call allocates)
         q.predict(s)
     q.reset()
@@ -73,10 +79,10 @@ def check(model_dir: str, cfg: dict | None = None, n: int = 300, timeout_ms: flo
     garbage_ok = True
     for g in garbage:
         try:
-            o = q.predict(g)
-            garbage_ok &= all(np.isfinite([o["center_bp"], o["half_spread_bp"], o["bid_split"], o["ask_split"]]))
-        except Exception:  # noqa: BLE001
+            q.predict(g)
             garbage_ok = False
+        except (ValueError, TypeError, KeyError):
+            pass
     try:
         q.predict("not a dict"); non_dict_raises = False
     except ValueError:

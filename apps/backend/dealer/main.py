@@ -13,7 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .config import settings
 from .engine.core import Engine
 from .errors import ApiError
-from .market.store import ReplayStore
+from .market.provider import provider
 from .api import admin as admin_api, auth as auth_api, trader as trader_api, ws as ws_api
 
 logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -29,7 +29,7 @@ def _err(request: Request, status: int, code: str, message: str, headers: dict |
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    store = ReplayStore(settings.replay_dir)
+    store = provider()
     engine = Engine(store, hub=ws_api.hub)
     engine.bootstrap()
     engine.start()
@@ -95,7 +95,7 @@ def create_app() -> FastAPI:
     @root.get("/readyz")
     def readyz(request: Request):
         eng = request.app.state.engine
-        if eng is None or not eng.ready:
+        if eng is None or not eng.ready or not eng.feed_ok() or not eng.ledger_status["ok"]:
             return JSONResponse({"ready": False}, status_code=503)
         return {"ready": True, "ledger_ok": eng.ledger_status.get("ok", True)}
 

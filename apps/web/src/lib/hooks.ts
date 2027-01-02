@@ -17,7 +17,10 @@ export function useLive(sym: string): Snapshot | undefined {
   return t ?? q.data
 }
 export const normCandles = (c: any[]): Candle[] => (c ?? []).map((x) => ({ t: Number(x.t), o: Number(x.o), h: Number(x.h), l: Number(x.l), c: Number(x.c), v: Number(x.v) })).filter((x) => isFinite(x.t) && isFinite(x.o) && isFinite(x.c))
-export const useCandles = (sym: string, tf: string) => useQuery({ queryKey: ['candles', sym, tf], queryFn: async () => normCandles(await get<any[]>(`/market/${sym}/candles${qs({ tf, limit: 300 })}`)), refetchInterval: 4_000 })
+export function useCandles(sym: string, tf: string) {
+  const mode = useMarket((s) => s.clock?.feed?.mode)
+  return useQuery({ queryKey: ['candles', mode, sym, tf], queryFn: async () => normCandles(await get<any[]>(`/market/${sym}/candles${qs({ tf, limit: 300 })}`)), refetchInterval: tf === '5s' ? 1500 : 4000 })
+}
 export const errMsg = (e: unknown) => (e instanceof ApiError ? reasonText(e.code, e.message) || e.message : e instanceof Error ? e.message : 'Something went wrong')
 
 /** Market WebSocket: ticks + clock + connection health. Mount once inside the trader shell. */
@@ -38,7 +41,7 @@ export function useMarketFeed() {
       if (m.type === 'tick') st.pushTick(m.data)
       else if (m.type === 'clock') st.setClock(m.data)
       else if (m.type === 'hb' || m.type === 'status') st.beat()
-      else if (m.type === 'resync') { loadSnapshots(); qc.invalidateQueries() }
+      else if (m.type === 'resync') { useMarket.setState({ ticks: {}, hist: {}, prev: {} }); loadSnapshots(); qc.invalidateQueries() }
       st.setConn('live')
     }, (s) => st.setConn(s === 'open' ? 'live' : 'offline'))
     const iv = setInterval(() => { const x = useMarket.getState(); if (x.conn === 'live' && Date.now() - x.lastMsg > 3500) x.setConn('stale'); else if (x.conn === 'stale' && Date.now() - x.lastMsg < 3000) x.setConn('live') }, 1000)

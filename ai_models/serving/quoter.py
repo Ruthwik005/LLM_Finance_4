@@ -1,37 +1,14 @@
-"""ModelQuoter: state dict -> quote parameters (API_CONTRACT 'Quoter / model serving interface').
-
-state (floats): mid, spread_bp, imbalance, micro_minus_mid_bp, ret_10s_bp, ret_1m_bp, ret_5m_bp, vol_1m_bp, flow_imbalance_10s,
-  inventory_norm in [-1,1], cash_norm (ignored: the policy trains with ample cash), has_news, news_score,
-  news_count_30m, news_mins_since_last, news_max_abs (RAW 5-d news vector, same formulas as quoteo_train.news_step_features: decayed score (30 min
-  half-life, unbounded), headlines in last 30 min, minutes since last headline (cap 240), has_news, max |score| in last 30 min;
-  headlines visible from published+60 s), optional "news_on" (0 => feed zeros, like training with news off). States carrying
-  only the old two keys (news_score, has_news) still work (the other three are derived approximately). Optional "window" (list of the last feature vectors) + "feature_names" (names for the window columns).
-returns {"degraded","feature_schema_hash","center_bp","half_spread_bp","bid_split","ask_split","signals":{"10s":{up,flat,down},...}, "bid_enabled","ask_enabled","warnings"}.
-Features not supplied (the scalar state carries only 8 of F) are filled with the TRAIN mean and the result is flagged "degraded": true with a warning naming how many; a window whose names do not cover FEATURE_NAMES is flagged the same way. The schema hash of FEATURE_NAMES must match the model or loading raises ValueError (pass strict=True to also raise on any degraded call). Without a `window` an internal rolling history of the last L calls is used
-(call reset() when the replay restarts). Deterministic: same call sequence -> same outputs. Bad numeric input is sanitised and
-reported in "warnings"; a non-dict state raises ValueError (the backend then uses its rule quoter).
-"""
+"""Strict, stateless serving of exported Quoteo models."""
 from __future__ import annotations
 
 import json
 import math
-from collections import deque
+from ai_models.quoteo_train import feature_hash, file_sha256
 from pathlib import Path
 
 import numpy as np
 
 from ai_models.quoteo_train import F, FEATURE_NAMES, HORIZON_NAMES, stable_hash, decode
-
-SCALAR_TO_FEATURE = {"spread_bp": "spread_bp", "imbalance": "imbalance", "micro_minus_mid_bp": "micro_minus_mid_bp",
-                     "ret_10s_bp": "ret_20_bp", "ret_1m_bp": "ret_120_bp", "ret_5m_bp": "ret_600_bp", "vol_1m_bp": "rvol_120_bp",
-                     "flow_imbalance_10s": "flow_imb_20"}
-# contract state names -> training feature units. The contract's vol_1m_bp is the 1-minute volatility
-# (std of 500 ms returns over 120 steps * sqrt(120)); the training feature rvol_120_bp is the PER-STEP std.
-FEATURE_SCALE = {"vol_1m_bp": 1.0 / math.sqrt(120.0)}
-BOUNDS = {"spread_bp": (0, 500), "imbalance": (-1, 1), "micro_minus_mid_bp": (-100, 100), "ret_10s_bp": (-500, 500),
-          "ret_1m_bp": (-1000, 1000), "ret_5m_bp": (-2000, 2000), "vol_1m_bp": (0, 500), "flow_imbalance_10s": (-1, 1),
-          "inventory_norm": (-1, 1)}
-
 
 def schema_hash(names) -> str:
     return stable_hash(list(names))
@@ -55,22 +32,37 @@ class ModelQuoter:
         self.card = json.loads((d / "model_card.json").read_text())
         self.cfg = json.loads((d / "serving_config.json").read_text())
         self.name, self.version = self.card["name"], str(self.card["version"])
+        if (not self.version or self.cfg.get("version") != self.version
+                or self.card["feature_names"] != list(FEATURE_NAMES)
+                or self.card["data"]["feature_hash"] != feature_hash()
+                or self.cfg["horizons"] != list(HORIZON_NAMES)):
+            raise ValueError("model version/schema mismatch, re-export with current exporter")
+        expected = {f.name for f in d.iterdir() if f.is_file() and f.name != "model_card.json"
+                    and (f.suffix in (".pt", ".txt") or f.name in ("expert.json", "calib.json", "serving_config.json"))}
+        if set(self.card["files"]) != expected or set(self.card["sha256"]) != expected:
+            raise ValueError("export manifest mismatch")
+        for filename in self.card["files"]:
+            if file_sha256(d / filename) != self.card["sha256"][filename]:
+                raise ValueError("model file mismatch: " + filename)
         if torch_threads:
             torch.set_num_threads(torch_threads)
         sc = self.cfg["scaler"]
         self.mean, self.std = np.asarray(sc["mean"], np.float64), np.asarray(sc["std"], np.float64)
         self.clip = float(sc["clip"])
-        if len(self.mean) != len(FEATURE_NAMES) or len(self.std) != len(FEATURE_NAMES):
+        if (self.mean.shape != (F,) or self.std.shape != (F,) or not np.isfinite([self.mean, self.std]).all()
+                or np.any(self.std <= 0) or not 0 < self.clip < math.inf):
             raise ValueError(f"scaler length {len(self.mean)} != F={len(FEATURE_NAMES)}")
         if sc.get("feature_names") is not None and list(sc["feature_names"]) != list(FEATURE_NAMES):
             raise ValueError("scaler feature_names != FEATURE_NAMES")
         self.L = int(self.cfg["encoder"]["seq_len"])
+        if not 1 <= self.L <= 512:
+            raise ValueError("invalid sequence length")
         self.env = self.cfg["env"]
         self.tick = float(self.cfg["tick_size"])
         self.use_signals, self.use_news = bool(self.cfg["use_signals"]), bool(self.cfg["use_news"])
         self.model_feature_names = self.cfg["feature_names"]
         self.schema_hash = schema_hash(FEATURE_NAMES)
-        model_hash = self.cfg.get("feature_schema_hash") or schema_hash(self.model_feature_names)
+        model_hash = self.cfg["feature_schema_hash"]
         if self.model_feature_names != list(FEATURE_NAMES) or model_hash != self.schema_hash:
             raise ValueError(f"feature schema mismatch: model {model_hash} ({len(self.model_feature_names)} features) vs code {self.schema_hash} "
                              f"({len(FEATURE_NAMES)} features); retrain/re-export the model with the current FEATURE_NAMES")
@@ -81,109 +73,68 @@ class ModelQuoter:
         if (d / "policy.pt").exists():
             from ai_models.quoteo_train import build_encoder, load_actor
             ck = torch.load(d / "encoder.pt", map_location="cpu", weights_only=False)
+            if ck["encoder_cfg"]["seq_len"] != self.L:
+                raise ValueError("encoder sequence mismatch")
             self.encoder = build_encoder(ck["encoder_cfg"])
             self.encoder.load_state_dict(ck["state"])
             self.encoder.eval()
             self.actor, pck = load_actor(d / "policy.pt")
             self.algo = pck["arch"]["algo"]
+            if (self.algo != self.cfg["algo"] or pck["arch"]["sig_off"] == self.use_signals
+                    or pck["arch"]["news_off"] == self.use_news):
+                raise ValueError("actor architecture mismatch")
         elif self.expert is None:
             raise ValueError("model dir has neither policy.pt nor expert.json")
         self.news_scaler = self.cfg.get("news_scaler")
-        self.reset()
+        if self.signals is None and (self.use_signals or self.actor is None):
+            raise ValueError("missing signal models")
+        if self.actor is not None and self.use_news:
+            for key in ("mean", "std"):
+                a = np.asarray(self.news_scaler[key])
+                if a.shape != (5,) or not np.isfinite(a).all() or (key == "std" and np.any(a <= 0)):
+                    raise ValueError("invalid news scaler")
 
-    def reset(self) -> None:
-        self._hist: deque = deque(maxlen=self.L)
-        self._priv = np.zeros(4, np.float32)
-        self._prev_act = np.zeros(2, np.float32)
+    def reset(self):
+        """Private state is supplied by the writer, so discarded calls have no side effects."""
 
-    # ------------------------------------------------------------------ helpers
-    def _sanitise(self, state: dict) -> tuple[dict, list[str]]:
-        warns, s = [], {}
-        mid = _f(state.get("mid"))
-        if mid is None or mid <= 0:
-            warns.append("mid invalid, using 1.0"); mid = 1.0
-        s["mid"] = mid
-        for k, (lo, hi) in BOUNDS.items():
-            v = _f(state.get(k))
-            if v is None:
-                if k in state:
-                    warns.append(f"{k} not finite, using default")
-                v = float("nan") if k in SCALAR_TO_FEATURE else 0.0
-            elif not (lo <= v <= hi):
-                warns.append(f"{k}={v:g} clamped to [{lo},{hi}]"); v = min(max(v, lo), hi)
-            s[k] = v
-        s["has_news"] = 1.0 if (_f(state.get("has_news")) or 0.0) > 0.5 else 0.0
-        return s, warns
+    def _window(self, state):
+        x = np.asarray(state.get("window"), dtype=np.float64)
+        ts = np.asarray(state.get("window_ts_ms"))
+        if (state.get("feature_names") != list(FEATURE_NAMES) or x.shape != (self.L, F)
+                or not np.isfinite(x).all() or state.get("degraded")):
+            raise ValueError("invalid market window or feature order")
+        if (ts.shape != (self.L,) or ts.dtype.kind != "i" or ts[0] <= 0 or ts[0] % 500
+                or np.any(np.diff(ts) != 500) or ts[-1] != state.get("ts_ms")):
+            raise ValueError("invalid market timestamps")
+        return x
 
-    def _row_from_state(self, s: dict, state: dict, warns: list[str]) -> np.ndarray:
-        row = self.mean.copy()                     # unknown features -> train mean (FLAGGED as degraded, see predict)
-        given = set()
-        for k, fname in SCALAR_TO_FEATURE.items():
-            if np.isfinite(s[k]):
-                row[FEATURE_NAMES.index(fname)] = s[k] * FEATURE_SCALE.get(k, 1.0)
-                given.add(fname)
-        self._missing = [n for n in FEATURE_NAMES if n not in given]
-        return row
-
-    def _window(self, state: dict, last_row: np.ndarray, warns: list[str]) -> np.ndarray:
-        w, names = state.get("window"), state.get("feature_names")
-        if isinstance(w, (list, tuple, np.ndarray)) and len(w) > 0 and isinstance(names, (list, tuple)):
-            try:
-                arr = np.asarray(w, dtype=np.float64)
-                if arr.ndim == 2 and arr.shape[1] == len(names):
-                    out = np.tile(self.mean, (arr.shape[0], 1))
-                    mapped = {SCALAR_TO_FEATURE.get(n, n) for n in names}
-                    self._missing = [n for n in FEATURE_NAMES if n not in mapped]
-                    for j, n in enumerate(names):
-                        fn = SCALAR_TO_FEATURE.get(n, n)          # accept contract names (ret_10s_bp ...) and training names
-                        if fn in FEATURE_NAMES:
-                            out[:, FEATURE_NAMES.index(fn)] = arr[:, j] * FEATURE_SCALE.get(n, 1.0)
-                    out = np.where(np.isfinite(out), out, self.mean)
-                    if len(out) < self.L:
-                        out = np.vstack([np.tile(out[0], (self.L - len(out), 1)), out])
-                    return out[-self.L:]
-                warns.append("window shape does not match feature_names, ignored")
-            except (TypeError, ValueError):
-                warns.append("window not numeric, ignored")
-        self._hist.append(last_row)
-        h = np.asarray(self._hist)
-        if len(h) < self.L:
-            h = np.vstack([np.tile(h[0], (self.L - len(h), 1)), h])
-        return h
-
-    def _news_vec(self, s: dict, state: dict) -> np.ndarray:
-        if not self.use_news or self.news_scaler is None or _f(state.get("news_on", 1)) == 0.0:
+    def _news_vec(self, state):
+        if not self.use_news or state["news_on"] == 0:
             return np.zeros(5, np.float32)
-        sc, has = _f(state.get("news_score")) or 0.0, s["has_news"]
-        cnt, mins, mx = (_f(state.get(k)) for k in ("news_count_30m", "news_mins_since_last", "news_max_abs"))
-        if cnt is None or mins is None or mx is None:        # legacy 2-key state
-            raw = np.array([sc * has, has, 0.0 if has else 240.0, has, abs(sc) * has])
-        else:
-            raw = np.array([sc, cnt, min(max(mins, 0.0), 240.0), has, abs(mx)])
-        return ((raw - np.asarray(self.news_scaler["mean"])) / np.asarray(self.news_scaler["std"])).astype(np.float32)
+        raw = np.array([state[k] for k in ("news_score", "news_count_30m", "news_mins_since_last",
+                                           "has_news", "news_max_abs")], dtype=float)
+        if raw.shape != (5,) or not np.isfinite(raw).all() or state["news_on"] != 1:
+            raise ValueError("invalid news features")
+        return ((raw - self.news_scaler["mean"]) / self.news_scaler["std"]).astype(np.float32)
 
-    # ------------------------------------------------------------------ main API
     def predict(self, state: dict) -> dict:
         if not isinstance(state, dict):
             raise ValueError("state must be a dict")
         torch = self._torch
-        s, warns = self._sanitise(state)
-        self._missing = []
-        row = self._row_from_state(s, state, warns)
-        window = self._window(state, row, warns)
-        degraded = bool(self._missing)
-        if degraded:
-            msg = (f"degraded: {len(self._missing)} of {F} features not supplied and filled with the train mean "
-                   f"(first: {', '.join(self._missing[:5])}); supply a full window carrying FEATURE_NAMES for undegraded output")
-            if self.strict:
-                raise ValueError(msg)
-            warns.append(msg)
+        window = self._window(state)
+        s = state
+        if (_f(s.get("mid")) is None or s["mid"] <= 0 or _f(s.get("inventory_norm")) is None
+                or abs(s["inventory_norm"]) > 1 or _f(s.get("cash_norm")) is None):
+            raise ValueError("invalid private state or mid")
         raw_last = window[-1]
         sig = None
         if self.signals is not None:
             sig = self.signals.predict_raw(raw_last[None, :].astype(np.float32))[0]
         out_signals = None
         if sig is not None:
+            if (sig.shape != (12,) or not np.isfinite(sig).all() or (sig < 0).any()
+                    or not np.allclose(sig.reshape(4, 3).sum(1), 1, atol=1e-5)):
+                raise ValueError("invalid calibrated signals")
             out_signals = {HORIZON_NAMES[j]: {"down": float(sig[3 * j]), "flat": float(sig[3 * j + 1]), "up": float(sig[3 * j + 2])} for j in range(4)}
         z = float(np.clip(s["inventory_norm"], -1, 1))
         if self.actor is None:                                  # rule_ltiic kind: tuned LTIIC on calibrated signals
@@ -200,24 +151,27 @@ class ModelQuoter:
             obs[0, :E] = emb[0].numpy()
             if self.use_signals and sig is not None:
                 obs[0, E:E + 12] = sig
-            obs[0, E + 12:E + 17] = self._news_vec(s, state)
+            obs[0, E + 12:E + 17] = self._news_vec(state)
             k = E + 17
             obs[0, k], obs[0, k + 1] = z, 1.0
-            obs[0, k + 2:k + 6] = self._priv
-            obs[0, k + 6:k + 8] = self._prev_act
+            private = np.asarray(state["previous_quote"], dtype=float)
+            if private.shape != (6,) or not np.isfinite(private).all() or np.any(abs(private) > 1):
+                raise ValueError("invalid previous quote")
+            obs[0, k + 2:k + 8] = private
+            if not np.isfinite(obs).all():
+                raise ValueError("invalid actor observation")
             from ai_models.quoteo_train import deterministic_action
             act = deterministic_action(self.actor, self.algo, obs)
         q = decode(act, np.array([s["mid"]]), np.array([z * self.env["max_inventory"]]), self.env, self.tick)
-        self._prev_act = np.clip(np.asarray(act, np.float32).reshape(-1)[:2], -1.0, 1.0)
+        prev_act = np.clip(np.asarray(act, np.float32).reshape(-1)[:2], -1.0, 1.0)
         vol = self.env["volume_per_side_frac"] * self.env["max_inventory"]
-        self._priv = (np.array([q["sb1"][0], q["sb2"][0], q["sa1"][0], q["sa2"][0]]) / vol).astype(np.float32)
+        priv = (np.array([q["sb1"][0], q["sb2"][0], q["sa1"][0], q["sa2"][0]]) / vol).astype(np.float32)
         res = {"center_bp": float(q["center_bp"][0]), "half_spread_bp": float(q["half_spread_bp"][0]),
                "bid_split": float(q["bid_split"][0]), "ask_split": float(q["ask_split"][0]),
                "bid_enabled": bool(q["bid_enabled"][0]), "ask_enabled": bool(q["ask_enabled"][0])}
-        res["degraded"] = degraded
+        res["degraded"] = False
+        res["private"] = [*priv.tolist(), *prev_act.tolist()]
         res["feature_schema_hash"] = self.schema_hash
         if out_signals is not None:
             res["signals"] = out_signals
-        if warns:
-            res["warnings"] = warns
         return res

@@ -93,7 +93,7 @@ export function OrderTicket({ symbol, onDone }: { symbol: string; onDone?: () =>
         <div>
           <label htmlFor="lp" className="label block mb-1.5">Limit price (VUSD)</label>
           <input id="lp" inputMode="decimal" className="input num text-base font-semibold" placeholder={live ? fmt(live.quote.mid, dp) : ''} value={limit} onChange={(e) => setLimit(e.target.value.replace(/[^\d.]/g, ''))} />
-          <p className="mt-1.5 text-xs text-muted">{limitWarn ?? 'Your limit order waits until our price reaches it. It may never fill. Good till the end of this replay day.'}</p>
+          <p className="mt-1.5 text-xs text-muted">{limitWarn ?? 'Your limit order waits until our price reaches it. It may never fill. Good till the end of this session.'}</p>
         </div>
       ) : (
         <div>

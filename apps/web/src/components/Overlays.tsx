@@ -71,7 +71,7 @@ export function ShortcutsHelp() {
 }
 
 const STEPS = [
-  { sel: '[data-tour=watchlist]', title: 'Your watchlist', body: 'Live prices, mini charts and day change. Star instruments to keep them here. Prices are a replay of past data, not live.' },
+  { sel: '[data-tour=watchlist]', title: 'Your watchlist', body: 'Star instruments to follow their prices and charts. Check the market source above before trading.' },
   { sel: '[data-tour=prices]', title: 'Our prices', body: 'Our AI dealer posts two buy and two sell levels. Click a level to start an order. The ring shows how long the quote stays valid.' },
   { sel: '[data-tour=ticket]', title: 'The order ticket', body: 'Choose side, size and a price tolerance. You always get a review step before anything is sent. It is virtual money.' },
 ]

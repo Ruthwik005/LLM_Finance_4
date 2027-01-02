@@ -4,7 +4,7 @@ import time
 from collections import defaultdict
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,7 @@ from ..instruments import INSTRUMENTS, SYMBOLS
 from ..models import (Account, Alert, AuditLog, CapitalEvent, Fill, HouseInventory, HouseState, Order, PnlSnapshot,
                       RestockEvent, SessionRow, TradeMarkout, User)
 from ..money import ZERO, d, fs, q8
-from ..quoter.model import scan_models
+from ..quoter.model import ModelHolder, scan_models
 from ..security import limiter, verify_password
 from ..config import settings
 from fastapi.concurrency import run_in_threadpool
@@ -58,11 +58,11 @@ def inv_items(eng, db: Session) -> list[dict]:
 
 
 def _status(eng) -> dict:
-    return {"quoter_mode": eng.es["quoter_mode"],
+    return {"feed": eng.clock_dict()["feed"], "quoter_mode": eng.es["quoter_mode"],
             "model_version": eng.holder.version if (eng.holder.loaded and eng.es["quoter_mode"] == "model") else eng.rule.version,
             "kill_switch": eng.es["kill_switch"], "risk_halt": eng.es["risk_halt"],
             "replay_status": eng.clock_dict()["status"], "speed": eng.es["speed"],
-            "data_age_ms": int(eng.meters["data_age_ms"]), "fallback_count": eng.fallback_count,
+            "data_age_ms": int(eng.store.health().get("age_ms", eng.meters["data_age_ms"])), "fallback_count": eng.fallback_count,
             "data_source": eng.store.source_label, "data_synthetic": eng.store.synthetic,
             "symbols_with_data": sorted(eng.sess.data), "run_id": eng.es["run_id"],
             "session_label": eng.session_label(), "news_on": eng.es["news_on"], "news": eng.news_status(), "ledger_ok": eng.ledger_status.get("ok", True),
@@ -204,7 +204,7 @@ async def risk(request: Request, ctx: Ctx = Depends(admin), db: Session = Depend
                       "inventory_utilisation_pct": util, "orders_last_min": olm,
                       "house_cash": fs(db.get(HouseState, 1).cash, 2)},
             "breaches": breaches,
-            "meters": {"data_age_ms": int(eng.meters["data_age_ms"]), "inference_ms": round(eng.meters["inference_ms"], 2),
+            "meters": {"data_age_ms": int(eng.store.health().get("age_ms", eng.meters["data_age_ms"])), "inference_ms": round(eng.meters["inference_ms"], 2),
                        "step_ms": round(eng.meters["step_ms"], 2)}}
 
 
@@ -289,7 +289,7 @@ async def news_toggle(body: NewsToggleIn, request: Request, ctx: Ctx = Depends(a
 @router.get("/models")
 async def models(request: Request, ctx: Ctx = Depends(admin)):
     eng = get_engine(request)
-    out = [{"id": "rule", "name": "Rule quoter (LTIIC)", "kind": "rule", "created": None,
+    out = [{"id": "rule", "name": eng.rule.name, "kind": "rule", "created": None,
             "metrics": {}, "active": eng.es["active_model"] is None, "path": "dealer.quoter.rule",
             "news": {"enabled": False, "scope": "none", "source": "", "backend": ""}}]
     for m in scan_models():
@@ -303,12 +303,13 @@ async def activate(mid: str, request: Request, ctx: Ctx = Depends(admin)):
     eng = get_engine(request)
     if mid != "rule" and not any(m["id"] == mid for m in scan_models()):
         raise ApiError("NOT_FOUND", "Model not found")
-    if mid != "rule" and eng.holder.model_id != mid:
+    prepared = ModelHolder()
+    if mid != "rule":
         # torch import + weight loading takes seconds: do it on a worker thread, never on the event loop / engine task
-        ok, msg = await run_in_threadpool(eng.holder.load, mid)
+        ok, msg = await run_in_threadpool(prepared.load, mid)
         if not ok:
             raise ApiError("VALIDATION_ERROR", msg)
-    return await eng.call(eng.cmd_activate_model, ctx.user.email, mid)
+    return await eng.call(eng.cmd_activate_model, ctx.user.email, mid, prepared)
 
 
 # ---------------------------------------------------------------- logs
@@ -516,3 +517,29 @@ def alerts(limit: int = Query(100, ge=1, le=500), ctx: Ctx = Depends(admin), db:
 async def ack(aid: int, request: Request, ctx: Ctx = Depends(admin)):
     eng = get_engine(request)
     return await eng.call(eng.cmd_ack_alert, ctx.user.email, aid)
+
+
+@router.post("/source")
+async def change_source(mode: str, request: Request, ctx: Ctx = Depends(admin),
+                        reason: str = Body("Operator source selection", embed=True, min_length=1, max_length=300)):
+    from ..market.provider import provider
+    if mode not in ("live", "demo", "replay"):
+        raise ApiError("VALIDATION_ERROR", "Unknown market source")
+    eng = get_engine(request)
+    limiter.check(f"source:{ctx.user.id}", 6, 60)
+    store = await run_in_threadpool(provider, mode)
+    if mode == "replay" and store.synthetic:
+        raise ApiError("VALIDATION_ERROR", "Import historical Bybit data first")
+    old = await eng.call(eng.cmd_source, ctx.user.email, store, reason)
+    request.app.state.store = store
+    store.start()
+    await old.stop()
+    return eng.clock_dict()
+
+@router.get("/predictions")
+def predictions(request: Request, limit: int = Query(20, ge=1, le=100), ctx: Ctx = Depends(admin), db: Session = Depends(get_db)):
+    from ..models import ModelPrediction
+    rows = db.scalars(select(ModelPrediction).where(ModelPrediction.session_id == get_engine(request).feed_id).order_by(ModelPrediction.id.desc()).limit(limit))
+    return [dict(id=r.id, session_id=r.session_id, symbol=r.symbol, ts_ms=r.ts_ms,
+                 version=r.version, schema_hash=r.schema_hash, latency_ms=r.latency_ms,
+                 fallback=r.fallback, **r.prediction) for r in rows]

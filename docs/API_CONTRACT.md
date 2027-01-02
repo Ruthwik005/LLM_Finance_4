@@ -1,5 +1,7 @@
 # Build contract (MVP) — backend, web UI and ai_models must all follow this exactly
 
+See [the operating guide](../docs/MARKET_DATA.md) for live data, replay, model compatibility and verification.
+
 Subset of `docs/PROJECT_PLAN.md` (sections 4, 6, 9, 10) with pinned shapes. If the plan and this file differ, this file wins for the build.
 
 ## Layout
@@ -9,7 +11,7 @@ Subset of `docs/PROJECT_PLAN.md` (sections 4, 6, 9, 10) with pinned shapes. If t
 - Existing `src/`, `frontend/`, `scripts/` (research pipeline) stay untouched unless a file is copied/adapted into `ai_models/`.
 
 ## Conventions
-- Everything is under the `/api` prefix, including WebSockets (`/api/ws/...`). JSON. Money, prices and quantities are **strings** (Decimal) on the wire; timestamps are integer **milliseconds since epoch UTC** (`*_ms`) except candle `t` (seconds). Replay time is shown as a "display" time (the historical date is hidden from traders: `display_ts_ms` is real historical ms shifted so the session starts on a fixed demo date; admin sees the true historical date).
+- Everything is under the `/api` prefix, including WebSockets (`/api/ws/...`). JSON. Money, prices and quantities are **strings** (Decimal) on the wire; timestamps are integer **milliseconds since epoch UTC** (`*_ms`) except candle `t` (seconds). Both `display_ts_ms` and `market_ts_ms` use original UTC market time.
 - Errors: HTTP 4xx/5xx with `{"error":{"code","message","request_id"}}`. Codes: VALIDATION_ERROR, UNAUTHENTICATED(401), FORBIDDEN(403), CSRF_FAILED(403), NOT_FOUND(404), MARKET_HALTED(409), MARKET_PAUSED(409), KILL_SWITCH(409), MARKET_UNAVAILABLE(409), RATE_LIMITED(429), ACCOUNT_LOCKED(423), ORDER_NOT_CANCELLABLE(409), IDEMPOTENCY_MISMATCH(409). Orders rejected by risk checks are persisted and returned **200 with `status:"rejected"` and `reason_code`** (INSUFFICIENT_FUNDS, INSUFFICIENT_HOLDINGS, NO_HOLDINGS, QTY_TOO_LARGE, INVALID_QTY, PRICE_OUT_OF_RANGE, TOLERANCE_EXCEEDED, NO_LIQUIDITY, STALE_QUOTE).
 - Auth: httpOnly cookie `dealer_session` (SameSite=Lax). `login` and `GET /auth/me` return `csrf_token`; every non-GET request sends header `X-CSRF-Token`. Argon2id hashes. Lock 15 min after 5 failed logins. Roles `trader`, `admin`. Admin-only routes are under `/api/admin/*`.
 - Seed users created by `python -m dealer.cli seed` (documented in README, local demo only): trader `demo@dealer.local` / `Demo@12345` (virtual funds 100000 VUSD), admin `admin@dealer.local` / `Admin@12345`.
@@ -36,7 +38,7 @@ Version increments only when the quote changes. A level's `size` shrinks as fill
 - `GET /instruments` -> `[{symbol,name,kind:"crypto",tick,lot,price_dp,qty_dp,max_order_qty,min_notional,status:"open"|"paused"|"halted",data_available:boolean}]`. `data_available=false` means the loaded replay has no file for that symbol (e.g. ETH/SOL with a BTC-only Bybit dataset): its quote is halted with an empty book and order placement returns 409 `MARKET_UNAVAILABLE`.
 - `GET /replay/clock` -> `{display_ts_ms, session_label, status:"running"|"paused"|"halted"|"closed", speed, market_open:true}`
 - `GET /market/{sym}` -> `{symbol, ltp, prev_close, change, change_pct, day_high, day_low, volume, quote:<Quote>, as_of_seq}`
-- `GET /market/{sym}/candles?tf=1m|5m|15m&limit=300` -> `[{t,o,h,l,c,v}]` oldest first, never later than the replay clock.
+- `GET /market/{sym}/candles?tf=5s|1m|5m|15m&limit=300` -> `[{t,o,h,l,c,v}]` oldest first, never later than the replay clock.
 - `GET /market/{sym}/trades?limit=50` -> `[{t_ms,price,qty,side:"buy"|"sell"}]`
 - `GET /news/{sym}?limit=20` -> `[{id,headline,source,published_ms,sentiment:{label:"positive"|"negative"|"neutral",score:"0.31"},illustrative:true}]` only items already "shown" at the replay clock.
 - `GET /watchlist` -> `{symbols:[...]}`; `PUT /watchlist {symbols:[...]}`.
@@ -98,7 +100,7 @@ class ModelQuoter:
 #     news_score (decayed sum of visible scores, 30-min half-life, unbounded), news_count_30m, news_mins_since_last (cap 240; 240 if none),
 #     has_news(0/1 = count_30m>0), news_max_abs (max |score| in last 30 min), news_on(0/1). Headlines visible from published+60 s.
 #     Older states with only news_score+has_news are still accepted. Scores are synthetic/illustrative in the demo backend.
-#   plus "window": list of the last 120 feature vectors (optional, for the encoder), "feature_names": [...]
+#   plus "window": list of the exact exported sequence of feature vectors with matching "window_ts_ms", "feature_names": [...]
 #     (window = the F = len(ai_models FEATURE_NAMES) = 45 training features; when it cannot be built the state carries
 #      "degraded": "<reason>" instead, no window is sent, and the backend uses the rule quoter (mode "fallback"))
 # returns:
@@ -111,4 +113,11 @@ Backend clamps outputs (spread >= 1 tick, |center| <= max_distance_bp, splits in
 Dark-first fintech look with a polished light theme; responsive (phones stack, ticket becomes a bottom sheet); permanent "SIMULATION · VIRTUAL MONEY" badge; Buy blue / Sell red plus words; flashing price ticks (green/red), depth ladder of the 2+2 quote levels with size bars, countdown ring for quote validity, skeleton loaders, empty states with guidance, toasts, stale-connection banner, keyboard shortcuts (B, S, Esc), first-run guided tour, accessible (labels, focus rings, contrast). Trader never sees AI inventory, predictions or profit. Own brand name and logo (do not copy Zerodha/Groww branding): product name **"Quoteo"**.
 
 ## Data-source labels
-`data_source` (market/status payloads) is `"real Bybit data"` when the replay manifest has `synthetic=false` and a Bybit venue, else `"synthetic demo data"`. `/admin/overview` status also carries `data_synthetic` (bool) and `symbols_with_data` (list of symbols that have replay files).
+`data_source` (market/status payloads) is `"Historical Bybit replay"` when the replay manifest has `synthetic=false` and a Bybit venue, with separate labels for other historical replay, synthetic demo data and live data. `/admin/overview` status also carries `data_synthetic` (bool) and `symbols_with_data` (list of symbols that have replay files).
+
+## Feed additions
+
+- `POST /api/admin/source?mode=live|demo|replay` requires admin and CSRF. Optional JSON body `{"reason":"Market demo"}`. Six changes per admin per minute. Changing source cancels open orders and starts a feed session.
+- `GET /api/admin/predictions?limit=20` returns recent decisions for the current session (1–100). Dealer state stays admin-only.
+- Clock, market and market socket updates carry feed status. Market snapshots include reference bids, asks, spread and volatility separately from executable dealer quotes. Admin overview exposes `status.feed`. Holdings add `realised_before_fees`.
+- `GET /api/readyz` returns 503 for unhealthy data. Live source label is `LIVE DATA – SIMULATED TRADING`.

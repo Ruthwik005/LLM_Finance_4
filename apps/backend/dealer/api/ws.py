@@ -90,7 +90,7 @@ class Hub:
                     for c in list(markets):
                         for sym in c.symbols:
                             rec = eng.sym[sym].live
-                            sig = (rec.version if rec else 0, eng.store.ltp(eng.sess, sym, eng.es["idx"]),
+                            sig = (eng.hist_ts(), eng.feed_ok(), rec.version if rec else 0, eng.store.ltp(eng.sess, sym, eng.es["idx"]),
                                    tuple(lv.remaining for lv in (rec.bids + rec.asks)) if rec else ())
                             if c.last_tick.get(sym) != sig:
                                 c.last_tick[sym] = sig
@@ -118,7 +118,7 @@ class Hub:
                                         n = items[-1]
                                         c.put("news", {"symbol": sym, "id": n["id"], "headline": n["headline"],
                                                        "source": n["source"],
-                                                       "published_ms": eng.store.display_ts(eng.es["session_no"], n["idx"]),
+                                                       "published_ms": eng.store.hist_ts(eng.sess, n["idx"]),
                                                        "sentiment": {"label": n["label"], "score": f"{n['score']:.2f}"},
                                                        "illustrative": True})
                 admins = self.conns["admin"]
@@ -142,7 +142,7 @@ hub = Hub()
 
 def _origin_ok(ws: WebSocket) -> bool:
     o = ws.headers.get("origin")
-    return o is None or o in settings.allowed_origins
+    return o in settings.allowed_origins or (o is None and not settings.cookie_secure)
 
 
 SINCE_MAX = 100          # max replayed items per type; beyond that the client gets {"type":"resync"} instead
@@ -205,7 +205,18 @@ async def _serve(ws: WebSocket, channel: str) -> None:
         return
 
     async def sender():
+        check_at = time.monotonic() + 15
         while True:
+            if time.monotonic() >= check_at:
+                try:
+                    with SessionLocal() as db:
+                        current, _ = lookup_session(db, ws.cookies.get(COOKIE), touch=False)
+                        if channel == "admin" and current.role != "admin":
+                            return
+                except ApiError:
+                    await ws.close(4401)
+                    return
+                check_at = time.monotonic() + 15
             try:
                 msg = await asyncio.wait_for(conn.q.get(), 5.0)
             except asyncio.TimeoutError:

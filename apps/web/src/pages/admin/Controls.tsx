@@ -124,16 +124,53 @@ export function NewsMonitor() {
   )
 }
 
+interface Decision {
+  id: number; symbol: string; ts_ms: number; version: string; latency_ms: number; fallback: boolean
+  model: {name: string; mode: string; volatility_bp: number; inventory_norm: number; spread_bp: number; fallback_reason?: string}
+  action: Record<string, number>; adjustments: string[]; bids: string[][]; asks: string[][]
+  signals?: Record<string, {up: number; down: number; flat: number}>
+}
+function History() {
+  const q = useAdminQ<Decision[]>('predictions', '/admin/predictions', 3000)
+  const levels = (side: string[][]) => side.map(([p,s]) => fmt(s,3) + ' @ ' + fmt(p,2)).join(', ') || 'Withdrawn'
+  return <Panel title="Recent quote decisions" className="mt-5">
+    {q.error ? <QErr q={q}/> : !q.data?.length ? <p className="text-sm text-muted">Waiting for decisions in this session.</p> :
+      q.data.map(r => <details key={r.id} className="border-b border-line/50 py-3 text-sm">
+        <summary className="cursor-pointer num">{fmtDT(r.ts_ms)} UTC · {r.symbol} · {r.version} · {r.model.mode} · {fmt(r.latency_ms)} ms</summary>
+        <div className="mt-3 space-y-2 text-muted">
+          <p>{r.model.name} · Spread {fmt(r.model.spread_bp)} bp · Volatility {fmt(r.model.volatility_bp)} bp · Inventory {fmt(100*r.model.inventory_norm)}% of limit</p>
+          {r.fallback && <p className="text-warn">Fallback · {r.model.fallback_reason}</p>}
+          {Object.entries(r.signals ?? {}).map(([h,v]) => <p key={h}>{h} · Up {fmt(v.up*100)}% · Flat {fmt(v.flat*100)}% · Down {fmt(v.down*100)}%</p>)}
+          <RawParams raw={r.action}/><p>{r.adjustments.join(' · ')}</p>
+          <p className="num">Bids {levels(r.bids)} · Asks {levels(r.asks)}</p>
+        </div>
+      </details>)}
+  </Panel>
+}
+
 export function Replay() {
+  const [source,setSource] = useState('')
   const q = useQuery({ queryKey: ['admin', 'clock'], queryFn: () => get<Clock>('/replay/clock'), refetchInterval: 1500 }); const act = useAdminPost(); const d = q.data; const [rs, setRs] = useState(false)
   const run = (action: string, speed?: number) => act.mutate({ path: '/admin/replay', body: { action, speed }, ok: `Replay: ${action}` })
   return (
-    <div><AdminHead title="Replay control" sub="The market is a replay of a recorded or synthetic session." />
-      <div className="grid gap-3 sm:grid-cols-3"><Kpi loading={!d} label="Status" value={d?.status.toUpperCase()} tone={d?.status === 'running' ? 'text-pos' : 'text-warn'} /><Kpi loading={!d} label="Speed" value={d && `${d.speed}x`} /><Kpi loading={!d} label="Session" value={d?.session_label} sub={d && fmtDT(d.display_ts_ms)} /></div>
-      <Panel title="Controls" className="mt-5"><div className="flex flex-wrap items-center gap-3"><button className="btn-primary h-11" onClick={() => run(d?.status === 'running' ? 'pause' : 'play')}>{d?.status === 'running' ? <><Pause size={16} />Pause</> : <><Play size={16} />Play</>}</button>
+    <div><AdminHead title="Market data" sub="All orders and balances are simulated." />
+      {q.error && <QErr q={q}/>}
+      <Panel title="Data source" className="mb-5">
+        <div className="flex flex-wrap gap-2">{['live','replay','demo'].map(mode =>
+          <button key={mode} aria-pressed={d?.feed?.mode === mode} className={d?.feed?.mode === mode ? 'btn-primary h-10' : 'btn h-10'}
+            disabled={!d?.feed || d.feed.mode === mode || act.isPending} onClick={() => setSource(mode)}>
+            {mode === 'live' ? 'Live BTC · ETH · SOL' : mode === 'replay' ? 'Historical replay' : 'Synthetic demo'}</button>)}</div>
+        {d?.feed && <p role="status" className="mt-3 text-sm text-muted">{d.data_source} · {d.feed.status} · {d.feed.synchronised ? 'Synchronized' : 'Waiting for snapshot'} · {d.feed.healthy && d.feed.age_ms != null ? d.feed.age_ms + ' ms · ' : ''}{d.feed.gaps} gaps · {d.feed.reconnects} reconnects</p>}
+      </Panel>
+      <ConfirmDialog open={!!source} onClose={() => setSource('')} tier={3} danger title="Change market data" word="SWITCH" confirmLabel="Switch source"
+        body={'Switch to ' + source + '? This cancels open orders and rebases holdings for all users. Restarting the service restores its configured source.'}
+        onConfirm={({reason}) => { act.mutate({path: '/admin/source?mode=' + source, body: {reason}, ok: 'Source changed'}); setSource('') }}/>
+      <div className="grid gap-3 sm:grid-cols-3"><Kpi loading={!d} label="Status" value={d?.status.toUpperCase()} tone={d?.status === 'running' ? 'text-pos' : 'text-warn'} /><Kpi loading={!d} label="Speed" value={d && `${d.speed}x`} /><Kpi loading={!d} label="Session" value={d?.session_label} sub={d?.market_ts_ms ? fmtDT(d.market_ts_ms) + " UTC" : "Waiting"} /></div>
+      {d?.feed?.mode !== "live" && <Panel title="Controls" className="mt-5"><div className="flex flex-wrap items-center gap-3"><button className="btn-primary h-11" onClick={() => run(d?.status === 'running' ? 'pause' : 'play')}>{d?.status === 'running' ? <><Pause size={16} />Pause</> : <><Play size={16} />Play</>}</button>
         <div><p className="label mb-1.5">Speed</p><Segmented label="Replay speed" value={String(d?.speed ?? 1) as any} onChange={(v) => run('speed', Number(v))} options={['1', '2', '5', '10', '20'].map((v) => ({ v: v as any, label: v + 'x' }))} /></div>
         <button className="btn-danger ml-auto h-11" onClick={() => setRs(true)}><RotateCcw size={16} />Restart replay</button></div>
-        <p className="mt-3 text-xs text-muted">Speeds above 5x are for admins and the rule quoter only. Restart starts a new run and keeps previous runs in the ledger.</p></Panel>
+        <p className="mt-3 text-xs text-muted">Speeds above 5x are for admins and the rule quoter only. Restart starts a new run and keeps previous runs in the ledger.</p></Panel>}
+      <History />
       <ConfirmDialog open={rs} onClose={() => setRs(false)} tier={3} danger title="Restart replay" word="RESTART" confirmLabel="Restart" body="Trader charts will refetch from the start of the session." onConfirm={() => { run('restart'); setRs(false) }} />
     </div>
   )

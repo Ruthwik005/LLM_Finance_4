@@ -37,7 +37,7 @@ export default function Overview() {
         <Kpi loading={!d} label="Equity" value={d && money(d.equity)} sub={`cash ${d ? money(d.cash) : ''}`} />
         <Kpi loading={!d} label="Fills today" value={d?.fills_today} sub={`volume ${d ? money(d.volume_today) : ''}`} />
         <Kpi loading={!d} label="Quoter" value={d?.status.quoter_mode.toUpperCase()} sub={`${d?.status.model_version} · fallbacks ${d?.status.fallback_count}`} tone={d && d.status.fallback_count > 0 ? 'text-warn' : undefined} />
-        <Kpi loading={!d} label="Data age" value={d && `${d.status.data_age_ms} ms`} sub={`replay ${d?.status.replay_status} · ${d?.status.data_source ?? ''}`} tone={d && d.status.data_age_ms > 1500 ? 'text-warn' : undefined} />
+        <Kpi loading={!d} label="Data age" value={d && `${d.status.data_age_ms} ms`} sub={`${d?.status.feed?.status ?? ''} · ${d?.status.replay_status} · ${d?.status.data_source ?? ''}`} tone={d && d.status.data_age_ms > 1500 ? 'text-warn' : undefined} />
       </div>
 
       <div className="mt-5 grid gap-5 xl:grid-cols-[1.4fr_1fr]">
