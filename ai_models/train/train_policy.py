@@ -85,7 +85,9 @@ def main() -> None:
     if not a.freeze_encoder:
         raise SystemExit("--no-freeze-encoder: embeddings are precomputed; fine-tune the encoder with train_encoder.py --init-from, then re-run this script.")
     seed_everything(cfg["seed"]); set_threads(cfg)
-    device = get_device(cfg)
+    pdev = str(pc.get("device", "inherit"))        # policy.device: inherit (= top-level device) | auto | cpu | cuda
+    device = get_device(cfg if pdev == "inherit" else {"device": pdev})
+    print(f"policy device: {device}", flush=True)
     out = run_dir(cfg, a.out_name)
     tick = cfg["data"]["tick_size"]
     enc_rep = read_json(run_dir(cfg, a.enc_name, create=False) / "encoder_report.json")

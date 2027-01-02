@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import heapq
 import json
+import os
 import sys
 import time
 import zipfile
@@ -393,7 +394,7 @@ def main() -> None:
     ap.add_argument("--raw", default=str(DEFAULT_RAW))
     ap.add_argument("--out", default=str(STORAGE / "replay"))
     ap.add_argument("--backend-out", default=None, help="also write the backend store pair (BTC_<date>.parquet + _trades) here, e.g. artifacts/replay")
-    ap.add_argument("--jobs", type=int, default=1, help="days converted in parallel")
+    ap.add_argument("--jobs", type=int, default=max(1, min(2, os.cpu_count() or 1)), help="days converted in parallel (default min(cpus, 2); ~50 MB RAM/day)")
     ap.add_argument("--delete-raw", action="store_true", help="delete the raw files after a successful conversion")
     ap.add_argument("--overwrite", action="store_true")
     a = ap.parse_args()

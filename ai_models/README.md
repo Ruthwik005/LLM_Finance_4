@@ -219,3 +219,12 @@ Honest reading: a real, stable (both test days) short-horizon directional signal
 * Fills: `snapshot_approx` credits the whole bucket volume once a print reaches our price and ignores queue position (optimistic); `conservative` needs a print strictly through the price and half the volume (use it as the realistic floor). The earlier all-losing smoke result was caused by (i) the old generator having no structure, (ii) SAC alpha = 1 and unscaled rewards, (iii) an untuned teacher: all fixed.
 * Serving feeds the policy the live private state only for inventory, the last quote fractions and the last actions. The GATE uses an uninformed synthetic user flow, the informed (circular) flow is informational; passing the gate is necessary, not sufficient.
 * `env.reward_mode: markout` (fills revalued 20 steps later, lower variance) exists but measured WORSE for the LTIIC teacher: the rule earns its P&L from inventory carried along the signal, not from spread capture, so a markout reward misprices it. Default stays `mtm`.
+
+## Train on Google Colab
+
+1. Push the repo to GitHub (or zip it into Google Drive). In Colab open `ai_models/colab/Quoteo_Train_Colab.ipynb` and choose Runtime > T4 GPU.
+2. Add Colab secrets (key icon): `HF_TOKEN` (Hugging Face read token, dataset terms accepted) and, for a private repo, `GITHUB_TOKEN`. Tokens are only exported as environment variables, never printed or saved.
+3. Fill `REPO_URL` (or `REPO_ZIP`) in the settings cell and run the cells top to bottom. Storage lives in `/content/storage` (`AI_MODELS_STORAGE`) and every finished stage is copied to `MyDrive/quoteo` by `ai_models/scripts/colab_sync.py`.
+4. Each stage is skipped when its output exists, so after a disconnect rerun the first five cells (they restore from Drive) and continue. Features (about 5 GB) are rebuilt rather than stored unless `SAVE_FEATURES = True`.
+5. `policy.device` (`inherit` | `auto` | `cpu` | `cuda`) picks the device for policy training only; the encoder and FinBERT use the GPU. Set `LADDER_SEEDS = "0"` for a reduced ladder.
+6. Rough time on a T4 with 2 vCPUs: 2-4 h for the core pipeline, 5-9 h including the full ladder and fee sweep. The exported model is zipped to `MyDrive/quoteo/<name>.zip`.

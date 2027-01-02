@@ -108,6 +108,7 @@ env:                          # market-making env, all prices in bp of mid (plan
     price_sensitivity_bp: 5.0
 
 policy:
+  device: inherit             # inherit (= top-level device) | auto | cpu | cuda. Colab: try cpu vs cuda, the MLPs are tiny
   algo: sac                   # sac | td3
   steps: 200000
   n_envs: 16
